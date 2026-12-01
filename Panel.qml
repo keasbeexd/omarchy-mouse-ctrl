@@ -1,7 +1,6 @@
 import QtQuick
 import QtQuick.Controls
 import Quickshell
-import Quickshell.Io
 import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
@@ -17,19 +16,19 @@ Panel {
   // This panel owns the one IpcHandler the target allows, to add `setup`.
   manageIpc: false
 
-  // Parameterless only: opening the panel or its setup changes nothing.
-  // `omarchy-shell keasbeexd.mousectrl setup` can sit behind a keybinding.
-  IpcHandler {
-    target: root.ipcTarget
-    function open(): void { root.open() }
-    function close(): void { root.close() }
-    function show(): void { root.open() }
-    function hide(): void { root.close() }
-    function toggle(): void { root.toggle() }
-    function setup(): void {
-      root.open()
-      root.openWizard(backend.selectedKey)
-    }
+  function openSetup() {
+    root.open()
+    root.openWizard(backend.selectedKey)
+  }
+
+  // Every bar builds its own copy of this widget. Omarchy 4.6's ShellIpc lets
+  // only the first copy answer; earlier versions have no ShellIpc, so a plain
+  // IpcHandler stands in. `omarchy-shell keasbeexd.mousectrl setup` can sit
+  // behind a keybinding.
+  Loader {
+    source: "IpcShell.qml"
+    onStatusChanged: if (status === Loader.Error) source = "IpcLegacy.qml"
+    onLoaded: item.panel = root
   }
 
   // Every color comes from the active Omarchy theme. Secondary text is
@@ -197,9 +196,14 @@ Panel {
     // through labelText. Earlier versions have no labelText and keep the
     // percentage inside the icon, with the slot sized to hold both.
     readonly property bool drawsLabel: "labelText" in button
+    // Omarchy 4.6 widens the slot for labelText itself (labelExtent); adding
+    // the label here as well left a gap of the label's width.
+    readonly property bool sizesOwnLabel: "labelExtent" in button
     text: "󰍽"
     foreground: root.barColor
-    slotSize: drawsLabel
+    slotSize: sizesOwnLabel
+      ? Style.bar.iconSlot
+      : drawsLabel
       ? Style.bar.iconSlot + (root.barLabel !== "" ? Style.space(4) + Math.ceil(labelMetrics.width) : 0)
       : Math.ceil(glyphMetrics.width)
         + (root.barLabel !== "" ? Style.space(3) + Math.ceil(labelMetrics.width) : 0)
