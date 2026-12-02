@@ -49,13 +49,6 @@ RM="/usr/bin/rm"
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BIN_DIR="${XDG_BIN_HOME:-$HOME/.local/bin}"
 UDEV_RULE="/etc/udev/rules.d/60-mousectrl.rules"
-# Fallback only: the vendor ids the family drivers in mousectrl/families/
-# claim, for a machine where `mousectrl udev-rule` will not run.
-VENDOR_IDS=(
-  "25a7:Pulsar (Cfg.ini alternate id)"
-  "33e4:G-Wolves (G-Wolves HTS)"
-  "3554:Pulsar (Pulsar Nordic)"
-)
 
 info() { printf '\033[1m==>\033[0m %s\n' "$*"; }
 warn() { printf '\033[33m warn:\033[0m %s\n' "$*" >&2; }
@@ -99,61 +92,49 @@ public_dir() {
   [[ "$owner" == "$(id -u)" ]] || die "$dir is not owned by you"
 }
 
-bundled_rule_text() {
-  # Fallback for a machine where the engine will not run -- the same
-  # whole-vendor text this script installed before the engine absorbed it.
-  cat <<HEADER
-# Mouse CTRL plugin -- hidraw access for every supported mouse vendor.
-#
-# Configuring the mouse means sending HID *feature* reports, and the hidraw
-# ioctls for those (HIDIOCSFEATURE / HIDIOCGFEATURE) require the device node to
-# be opened read-write. The default mode on /dev/hidraw* is root-only, so
-# without this rule mousectrl and the Omarchy panel cannot talk to the mouse at
-# all -- not even to read the battery.
-#
-# uaccess hands read-write to whoever is logged in at the seat, which is the
-# same mechanism your sound card and webcam use. Each line below is scoped to
-# one vendor id -- adding a mouse from a new vendor means adding a line here,
-# never widening one to match everything.
-HEADER
-  local entry vendor_id vendor_name
-  for entry in "${VENDOR_IDS[@]}"; do
-    vendor_id="${entry%%:*}"
-    vendor_name="${entry#*:}"
-    echo "# $vendor_name"
-    echo "KERNEL==\"hidraw*\", ATTRS{idVendor}==\"$vendor_id\", MODE=\"0660\", TAG+=\"uaccess\""
-  done
-}
-
-# The one pattern every rule line may take, and the only thing that gets past
-# this script into a root-owned file. A rule grants device access to whoever
-# sits at the seat, so a tampered or buggy generator gets rejected wholesale
-# rather than line-edited into shape.
-RULE_LINE_OK='^KERNEL=="hidraw\*", ATTRS\{idVendor\}=="[0-9a-f]{4}"(, ATTRS\{idProduct\}=="[0-9a-f]{4}")?, MODE="0660", TAG\+="uaccess"$'
+# The one shape the rule file may take, and the only thing that gets past this
+# script into a root-owned file: mousectrl/udev.py's SHAPE. Id lines (one
+# vendor:product pair jumping to a label) may vary; with each run of them
+# collapsed to PAIR, every other rule line must be exactly RULE_SHAPE. A rule
+# grants device access to whoever sits at the seat, so a tampered or buggy
+# generator gets rejected wholesale rather than line-edited into shape.
+RULE_PAIR='^SUBSYSTEMS=="usb", ATTRS\{idVendor\}=="[0-9a-f]{4}", ATTRS\{idProduct\}=="[0-9a-f]{4}", GOTO="mousectrl_(config|pointer)"$'
+RULE_SHAPE='ACTION=="remove", GOTO="mousectrl_end"
+KERNEL!="hidraw*", GOTO="mousectrl_end"
+PAIR
+GOTO="mousectrl_end"
+LABEL="mousectrl_config"
+SUBSYSTEMS=="usb", ATTRS{bInterfaceProtocol}=="00", MODE="0660", TAG+="uaccess"
+GOTO="mousectrl_end"
+LABEL="mousectrl_pointer"
+SUBSYSTEMS=="usb", ATTRS{bInterfaceProtocol}=="02", MODE="0660", TAG+="uaccess"
+LABEL="mousectrl_end"'
 
 validate_rule_text() {
-  local text
+  local text rules shape
   text="$(cat)"
-  [[ -n "$text" ]] || return 1
-  if grep -vE '^(#|$)' <<<"$text" | grep -qvE "$RULE_LINE_OK"; then
+  [[ -n "$text" && ${#text} -le 65536 ]] || return 1
+  rules="$(grep -vE '^(#.*)?$' <<<"$text" || true)"
+  if grep -qx 'PAIR' <<<"$rules"; then
     return 1
   fi
+  shape="$(sed -E "s/$RULE_PAIR/PAIR/" <<<"$rules" \
+    | awk '$0 == "PAIR" && last == "PAIR" { next } { print; last = $0 }')"
+  [[ "$shape" == "$RULE_SHAPE" ]] || return 1
   printf '%s\n' "$text"
 }
 
 rule_file_text() {
-  # Primary source: mousectrl, which adds per VID:PID lines for profiled
-  # mice outside the supported families.
+  # The one source: mousectrl, which knows every product the families claim
+  # and adds a pointer-only line for each set-up mouse outside them. There is
+  # no fallback list here: a grant is per product and per interface, and a
+  # second hand-kept copy of that is how a broad grant creeps back in.
   local text=""
-  if [[ -x "$REPO_DIR/bin/mousectrl" && -x "$PYTHON" ]]; then
-    text="$("$REPO_DIR/bin/mousectrl" udev-rule 2>/dev/null || true)"
-  fi
-  if validate_rule_text <<<"$text" >/dev/null; then
-    printf '%s\n' "$text"
-    return 0
-  fi
-  warn "mousectrl's rule text missing or not validated -- using the bundled whole-vendor rule only"
-  bundled_rule_text
+  [[ -x "$REPO_DIR/bin/mousectrl" && -x "$PYTHON" ]] \
+    || die "mousectrl cannot run here, so there is no rule to show; nothing was installed"
+  text="$("$REPO_DIR/bin/mousectrl" udev-rule 2>/dev/null || true)"
+  validate_rule_text <<<"$text" \
+    || die "mousectrl's rule text did not validate; nothing was installed"
 }
 
 install_udev() {
@@ -162,7 +143,7 @@ install_udev() {
   # reads the user-writable profile directory, so it must not run again after
   # the prompt.
   text="$(rule_file_text)" || die "could not generate the udev rule"
-  info "Granting your user access to hidraw devices for every mouse vendor this plugin supports:"
+  info "Granting your user access to the settings interface of each mouse this plugin supports:"
   echo
   printf '%s\n' "$text" | sed 's/^/    /'
   echo

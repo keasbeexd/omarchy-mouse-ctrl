@@ -105,6 +105,10 @@ class GWolvesHtsTest(unittest.TestCase):
     def test_matches_on_vendor_product_and_config_node(self):
         self.assertTrue(GWolvesHts.matches(self.fp))
         self.assertEqual(gwolves_hts.config_node(self.fp).interface, 2)
+        # The udev rule grants only the non-boot interface; this is it
+        # (interface 1 of the real receiver is a boot keyboard).
+        self.assertEqual(GWolvesHts.config_node(self.fp).boot_protocol, 0)
+        self.assertIn((0x33E4, 0x5807), GWolvesHts.supported_ids())
 
     def test_link_probe_finds_the_cable_flag(self):
         self.mouse.wireless = False

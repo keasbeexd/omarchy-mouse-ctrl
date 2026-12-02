@@ -51,6 +51,7 @@ class TemplateDriver(Driver):
     family = "vendor_protocol"      # FILL IN: stable id, used in saved profiles
     title = "Vendor Protocol"       # FILL IN: shown in the panel
     vendor_ids = {VENDOR_ID: "Vendor"}
+    product_ids = PRODUCT_IDS       # the udev rule grants exactly these, per vendor id
 
     def __init__(self, fingerprint: Fingerprint):
         super().__init__(fingerprint)
@@ -58,6 +59,10 @@ class TemplateDriver(Driver):
         if node is None:
             raise ProtocolFailure(f"{fingerprint.name} has no config node")
         self._device = HidrawDevice(node.path)
+
+    @classmethod
+    def config_node(cls, fingerprint: Fingerprint) -> Node | None:
+        return config_node(fingerprint)
 
     @classmethod
     def matches(cls, fingerprint: Fingerprint) -> bool:

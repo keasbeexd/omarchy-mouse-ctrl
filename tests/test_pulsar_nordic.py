@@ -91,6 +91,9 @@ class PulsarNordicTest(unittest.TestCase):
     def test_matches_and_picks_the_output_report_node(self):
         self.assertTrue(PulsarNordic.matches(self.fp))
         self.assertEqual(pulsar_nordic.config_node(self.fp).interface, 1)
+        # The udev rule grants only the non-boot interface; this is it.
+        self.assertEqual(PulsarNordic.config_node(self.fp).boot_protocol, 0)
+        self.assertIn((0x3554, 0xF509), PulsarNordic.supported_ids())
 
     def test_reads_match_the_hardware_capture(self):
         self.assertEqual(self.driver.read("battery"), {"percent": 100, "charging": False})

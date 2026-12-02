@@ -139,6 +139,7 @@ class GWolvesHts(Driver):
     family = "gwolves_hts"
     title = "G-Wolves HTS"
     vendor_ids = {VENDOR_ID: "G-Wolves"}
+    product_ids = PRODUCT_IDS
 
     def __init__(self, fingerprint: Fingerprint):
         super().__init__(fingerprint)
@@ -147,6 +148,10 @@ class GWolvesHts(Driver):
             raise ProtocolFailure(f"{fingerprint.name} has no vendor config node")
         self._device = HidrawDevice(node.path)
         self._wireless: bool | None = None
+
+    @classmethod
+    def config_node(cls, fingerprint: Fingerprint) -> Node | None:
+        return config_node(fingerprint)
 
     @classmethod
     def matches(cls, fingerprint: Fingerprint) -> bool:

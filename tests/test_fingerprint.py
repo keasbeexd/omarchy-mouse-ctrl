@@ -51,7 +51,7 @@ class ScanTest(unittest.TestCase):
         self.assertEqual(fp.vidpid, "33e4:5807")
         self.assertEqual(fp.key, "33e4:5807@usb-0000:07:00.4-1.3")
         self.assertEqual([n.interface for n in fp.nodes], [0, 1, 2])
-        self.assertTrue(fp.accessible())
+        self.assertTrue(all(n.accessible() for n in fp.nodes))
 
     def test_keyboard_with_mouse_keys_is_not_a_mouse(self):
         phys = "usb-0000:07:00.4-1.2/input"

@@ -200,16 +200,12 @@ class Fingerprint:
             return False
         return any(n.descriptor.is_only_mouse for n in self.nodes)
 
-    def accessible(self) -> bool:
-        return all(node.accessible() for node in self.nodes)
-
     def as_dict(self) -> dict:
         return {
             "key": self.key,
             "name": self.name,
             "vidpid": self.vidpid,
             "bus": self.bus,
-            "accessible": self.accessible(),
             "nodes": [
                 {
                     "path": n.path,

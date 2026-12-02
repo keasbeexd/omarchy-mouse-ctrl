@@ -144,19 +144,39 @@ Values are JSON: `mousectrl write 33e4:5807 pollingRate 2000`,
 Configuring a mouse means HID feature or output reports, which need the
 hidraw node opened read-write; `/dev/hidraw*` is root-only by default. The
 udev rule grants read-write to whoever is logged in at the seat (`uaccess`,
-the mechanism your sound card uses), one line per supported vendor plus a
-vendor:product line for each set-up mouse outside them:
+the mechanism your sound card uses), and each grant names one product and one
+interface of it, never a whole vendor:
+
+- every vendor:product pair a family driver supports gets its settings
+  interface only: the USB interface that is neither a boot keyboard nor a boot
+  mouse (`bInterfaceProtocol` 00). A receiver's keyboard interface (the HSK
+  Pro 4K's interface 1) and its pointer interface stay root-only;
+- a mouse set up without a family driver gets its pointer interface only
+  (`bInterfaceProtocol` 02), which is all measuring the polling rate reads.
+
+udev matches the ids on the USB device and the protocol on the interface below
+it, so the file has two steps: id lines jump to a label, and each label has one
+grant line that checks the interface.
 
 ```
-KERNEL=="hidraw*", ATTRS{idVendor}=="33e4", MODE="0660", TAG+="uaccess"
+SUBSYSTEMS=="usb", ATTRS{idVendor}=="33e4", ATTRS{idProduct}=="5807", GOTO="mousectrl_config"
+...
+LABEL="mousectrl_config"
+SUBSYSTEMS=="usb", ATTRS{bInterfaceProtocol}=="00", MODE="0660", TAG+="uaccess"
 ```
+
+Mouse CTRL only ever checks and opens that one interface. A rule file from
+4.0.3 or earlier (whole-vendor lines) shows as out of date in the panel;
+installing the current one replaces it.
 
 From the panel, the rule text comes from `mousectrl udev-rule` and is shown
 before anything happens. It reaches root on stdin (no file in between) and is
 checked twice against that exact shape: by the panel, and again as root by the
-fixed script `pkexec` runs, which refuses anything over 64 KiB or any line in
-another shape before calling `/usr/bin/install` and `/usr/bin/udevadm`. From a
-terminal, `./install.sh --udev` shows the text and asks before using `sudo`.
+fixed script `pkexec` runs. Only the id lines may vary; every other rule line
+must be exactly the fixed ones above, in order, and anything over 64 KiB is
+refused, before `/usr/bin/install` and `/usr/bin/udevadm` run. From a
+terminal, `./install.sh --udev` shows the text, checks the same shape and asks
+before using `sudo`.
 
 ## Safety
 
