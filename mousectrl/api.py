@@ -30,6 +30,19 @@ _MAX_EXTRA_PAIRS = 8
 _MAX_PROFILE_CAPS = 64
 
 
+
+def access_node(fp: Fingerprint, family: type[Driver] | None):
+    """The one interface the udev rule grants for this mouse and Mouse CTRL
+    opens: a family's config interface, or for any other mouse its pointer
+    interface (read only for measuring). The others stay root-only."""
+    return family.config_node(fp) if family else fp.pointer_node
+
+
+def _reachable(fp: Fingerprint, family: type[Driver] | None) -> bool:
+    node = access_node(fp, family)
+    return node is not None and node.accessible()
+
+
 def nearby_value(cap: Capability, current: Any) -> Any:
     """A value one step from `current`, for a write test that then restores.
 
@@ -119,7 +132,7 @@ class Api:
         family = registry.driver_for(fp, self._families)
         if family is None:
             raise Unsupported(f"{fp.name} ({fp.vidpid}) is not in a supported family")
-        if not fp.accessible():
+        if not _reachable(fp, family):
             raise NoAccess(
                 f"no read-write access to {fp.name} ({fp.vidpid}); install the udev rule and replug"
             )
@@ -161,6 +174,7 @@ class Api:
             profile = profiles.find(loaded, fp)
             out.append({
                 **fp.as_dict(),
+                "accessible": _reachable(fp, family),
                 "family": {"id": family.family, "title": family.title} if family else None,
                 "profile": {"id": profile.id, "name": profile.name} if profile else None,
             })

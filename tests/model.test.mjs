@@ -131,14 +131,30 @@ test("cleanVersion keeps only a plain dotted version", () => {
   assert.equal(M.cleanVersion(4), "")
 })
 
-test("isValidRuleText accepts only the narrow rule shape", () => {
-  const good = '# header\nKERNEL=="hidraw*", ATTRS{idVendor}=="33e4", MODE="0660", TAG+="uaccess"\n'
+test("isValidRuleText accepts only the fixed rule shape", () => {
+  const pair = (vid, pid, to) =>
+    `SUBSYSTEMS=="usb", ATTRS{idVendor}=="${vid}", ATTRS{idProduct}=="${pid}", GOTO="mousectrl_${to}"\n`
+  const tail = 'GOTO="mousectrl_end"\n' +
+    'LABEL="mousectrl_config"\n' +
+    'SUBSYSTEMS=="usb", ATTRS{bInterfaceProtocol}=="00", MODE="0660", TAG+="uaccess"\n' +
+    'GOTO="mousectrl_end"\n' +
+    '# pointer only\n' +
+    'LABEL="mousectrl_pointer"\n' +
+    'SUBSYSTEMS=="usb", ATTRS{bInterfaceProtocol}=="02", MODE="0660", TAG+="uaccess"\n' +
+    '\nLABEL="mousectrl_end"\n'
+  const head = '# header\nACTION=="remove", GOTO="mousectrl_end"\nKERNEL!="hidraw*", GOTO="mousectrl_end"\n'
+  const good = head + "# G-Wolves\n" + pair("33e4", "5807", "config") + "\n" + pair("1234", "abcd", "pointer") + tail
   assert.ok(M.isValidRuleText(good))
-  assert.ok(M.isValidRuleText('KERNEL=="hidraw*", ATTRS{idVendor}=="1234", ATTRS{idProduct}=="abcd", MODE="0660", TAG+="uaccess"'))
+  assert.ok(M.isValidRuleText(head + pair("33e4", "5807", "config") + tail))
+  assert.ok(!M.isValidRuleText(head + tail))
   assert.ok(!M.isValidRuleText("# only comments\n"))
+  assert.ok(!M.isValidRuleText('KERNEL=="hidraw*", ATTRS{idVendor}=="33e4", MODE="0660", TAG+="uaccess"\n'))
   assert.ok(!M.isValidRuleText(good + 'KERNEL=="*", MODE="0666"\n'))
-  assert.ok(!M.isValidRuleText(good + 'RUN+="/bin/sh -c evil"\n'))
+  assert.ok(!M.isValidRuleText(good.replace('LABEL="mousectrl_end"', 'RUN+="/bin/sh -c evil"\nLABEL="mousectrl_end"')))
+  assert.ok(!M.isValidRuleText(good.replace('=="00"', '=="01"')))
   assert.ok(!M.isValidRuleText(good.replace("33e4", "33E4")))
+  assert.ok(!M.isValidRuleText(good.replace('LABEL="mousectrl_end"', 'PAIR\nLABEL="mousectrl_end"')))
+  assert.ok(!M.isValidRuleText(good + pair("33e4", "5808", "config")))
   assert.ok(!M.isValidRuleText(null))
 })
 

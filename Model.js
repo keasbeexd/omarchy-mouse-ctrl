@@ -317,23 +317,45 @@ function steppedValue(cap, value, delta) {
 
 // --- setup wizard -------------------------------------------------------------
 
-// The only shape a udev rule line may take before it is handed to root: the
-// same pattern install.sh enforces. A rule grants device access, so text
-// that does not match is refused whole rather than edited into shape.
-var RULE_LINE = /^KERNEL=="hidraw\*", ATTRS\{idVendor\}=="[0-9a-f]{4}"(, ATTRS\{idProduct\}=="[0-9a-f]{4}")?, MODE="0660", TAG\+="uaccess"$/
+// The only shape a udev rule file may take before it is handed to root: the
+// same check mousectrl/udev.py, install.sh and the root script make. Id lines
+// (one vendor:product pair jumping to a label) may vary; with each run of them
+// collapsed to PAIR, every other rule line must be exactly RULE_SHAPE. A rule
+// grants device access, so text that does not match is refused whole rather
+// than edited into shape.
+var RULE_PAIR = /^SUBSYSTEMS=="usb", ATTRS\{idVendor\}=="[0-9a-f]{4}", ATTRS\{idProduct\}=="[0-9a-f]{4}", GOTO="mousectrl_(config|pointer)"$/
+var RULE_SHAPE = [
+  'ACTION=="remove", GOTO="mousectrl_end"',
+  'KERNEL!="hidraw*", GOTO="mousectrl_end"',
+  "PAIR",
+  'GOTO="mousectrl_end"',
+  'LABEL="mousectrl_config"',
+  'SUBSYSTEMS=="usb", ATTRS{bInterfaceProtocol}=="00", MODE="0660", TAG+="uaccess"',
+  'GOTO="mousectrl_end"',
+  'LABEL="mousectrl_pointer"',
+  'SUBSYSTEMS=="usb", ATTRS{bInterfaceProtocol}=="02", MODE="0660", TAG+="uaccess"',
+  'LABEL="mousectrl_end"'
+]
 var RULE_FILE = "/etc/udev/rules.d/60-mousectrl.rules"
 
 function isValidRuleText(text) {
   if (typeof text !== "string" || text.length === 0 || text.length > 65536) return false
   var lines = text.split("\n")
-  var rules = 0
+  var shape = []
   for (var i = 0; i < lines.length; i++) {
     var line = lines[i]
     if (line === "" || line.charAt(0) === "#") continue
-    if (!RULE_LINE.test(line)) return false
-    rules++
+    if (line === "PAIR") return false
+    if (RULE_PAIR.test(line)) {
+      if (shape.length > 0 && shape[shape.length - 1] === "PAIR") continue
+      line = "PAIR"
+    }
+    shape.push(line)
   }
-  return rules > 0
+  if (shape.length !== RULE_SHAPE.length) return false
+  for (var j = 0; j < shape.length; j++)
+    if (shape[j] !== RULE_SHAPE[j]) return false
+  return true
 }
 
 // What the confirm step asks about, one group at a time: the readings of

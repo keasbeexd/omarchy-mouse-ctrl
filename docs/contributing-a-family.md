@@ -33,6 +33,11 @@ mousectrl probe <vid:pid> --report   # every interface with its HID descriptor
 
 In the report, the settings interface is usually the one with a vendor usage
 page (`0xff00`–`0xffff`) and a feature or output report id.
+It must also show `boot=0`: the udev rule grants access only to the
+interface that is neither a boot keyboard (`boot=1`) nor a boot mouse
+(`boot=2`), and only for the vendor:product pairs in your driver's
+`product_ids`. Your driver's `config_node` returns that interface, and it is
+the only one Mouse CTRL checks access to or opens.
 
 ## 2. Read the protocol out of the vendor app
 

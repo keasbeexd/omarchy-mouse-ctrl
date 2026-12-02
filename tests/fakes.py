@@ -70,6 +70,7 @@ class FakeDriver(Driver):
     family = "fake"
     title = "Fake family"
     vendor_ids = {0x33E4: "Fake vendor"}
+    product_ids = frozenset({0x5807})
 
     values: dict = {}
     readback_override: dict = {}
@@ -79,6 +80,10 @@ class FakeDriver(Driver):
     @classmethod
     def matches(cls, fingerprint) -> bool:
         return fingerprint.vendor_id == 0x33E4
+
+    @classmethod
+    def config_node(cls, fingerprint):
+        return next((n for n in fingerprint.nodes if n.descriptor.is_vendor), None)
 
     def capabilities(self) -> list[Capability]:
         return [

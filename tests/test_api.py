@@ -76,6 +76,24 @@ class DevicesTest(ApiTestCase):
         os.chmod(self.nodes[2], 0o000)
         with self.assertRaises(NoAccess):
             self.api.read(KEY)
+        self.assertFalse(self.api.devices()["devices"][0]["accessible"])
+
+    def test_only_the_config_interface_needs_access(self):
+        # What the udev rule grants: the receiver's keyboard (1) and pointer
+        # (0) interfaces stay root-only, and the mouse still works.
+        os.chmod(self.nodes[0], 0o000)
+        os.chmod(self.nodes[1], 0o000)
+        self.assertTrue(self.api.devices()["devices"][0]["accessible"])
+        self.assertEqual(self.api.read(KEY)["device"], KEY)
+
+    def test_unknown_mouse_needs_only_its_pointer_interface(self):
+        api = Api(families=(), scan=self.api._scan, profile_dir=self.profile_dir,
+                  lock=contextlib.nullcontext)
+        os.chmod(self.nodes[1], 0o000)
+        os.chmod(self.nodes[2], 0o000)
+        self.assertTrue(api.devices()["devices"][0]["accessible"])
+        os.chmod(self.nodes[0], 0o000)
+        self.assertFalse(api.devices()["devices"][0]["accessible"])
 
 
 class ReadTest(ApiTestCase):

@@ -22,7 +22,7 @@ from dataclasses import dataclass
 from typing import Any, ClassVar
 
 from ..errors import InvalidValue
-from ..fingerprint import Fingerprint
+from ..fingerprint import Fingerprint, Node
 
 KINDS = ("battery", "dpiStages", "enum", "toggle", "duration", "info")
 # Panel sections, in display order. "device" holds read-only facts shown in
@@ -172,6 +172,10 @@ class Driver(ABC):
     title: ClassVar[str]
     # USB vendor id -> label for the udev rule comment.
     vendor_ids: ClassVar[dict[int, str]]
+    # Every product id the family speaks to, under each of vendor_ids. The
+    # udev rule grants access per vendor:product pair from these, never per
+    # vendor.
+    product_ids: ClassVar[frozenset[int]]
 
     def __init__(self, fingerprint: Fingerprint):
         self.fingerprint = fingerprint
@@ -180,6 +184,21 @@ class Driver(ABC):
     @abstractmethod
     def matches(cls, fingerprint: Fingerprint) -> bool:
         """True when this family speaks to this device. Must not touch the device."""
+
+    @classmethod
+    @abstractmethod
+    def config_node(cls, fingerprint: Fingerprint) -> Node | None:
+        """The one interface this family talks to. Never the pointer node.
+
+        The udev rule grants access only to a USB interface that is neither a
+        boot keyboard nor a boot mouse (bInterfaceProtocol 0), so this node
+        must be one of those; it is also the only node whose access is checked.
+        """
+
+    @classmethod
+    def supported_ids(cls) -> frozenset[tuple[int, int]]:
+        """Every (vendor, product) pair this family claims."""
+        return frozenset((vid, pid) for vid in cls.vendor_ids for pid in cls.product_ids)
 
     @classmethod
     def profile_products(cls, fingerprint: Fingerprint) -> tuple[int, ...]:

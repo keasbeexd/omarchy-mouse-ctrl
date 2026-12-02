@@ -138,6 +138,7 @@ class PulsarNordic(Driver):
     family = "pulsar_nordic"
     title = "Pulsar Nordic"
     vendor_ids = VENDOR_IDS
+    product_ids = PRODUCT_IDS
 
     def __init__(self, fingerprint: Fingerprint):
         super().__init__(fingerprint)
@@ -145,6 +146,10 @@ class PulsarNordic(Driver):
         if node is None:
             raise ProtocolFailure(f"{fingerprint.name} has no config node (output report 8)")
         self._device = HidrawDevice(node.path)
+
+    @classmethod
+    def config_node(cls, fingerprint: Fingerprint) -> Node | None:
+        return config_node(fingerprint)
 
     @classmethod
     def matches(cls, fingerprint: Fingerprint) -> bool:

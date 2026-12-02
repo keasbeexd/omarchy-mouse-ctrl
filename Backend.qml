@@ -110,20 +110,32 @@ Item {
   // Installs the udev rule as root through polkit. The text arrives on
   // stdin, so there is no file another process could swap between a check
   // and root reading it. It is validated twice: here, and again as root by
-  // the script itself, against a pattern written into the script -- a cap of
-  // 64 KiB, every non-comment line in the one allowed shape, at least one
-  // rule. Tools are absolute paths, and the target is a constant.
+  // the script itself, against the shape written into the script -- a cap of
+  // 64 KiB, and the rule lines, with each run of vendor:product id lines
+  // collapsed, exactly the fixed lines mousectrl/udev.py writes (see
+  // Model.RULE_SHAPE). Tools are absolute paths, and the target is a constant.
   property bool installingRule: false
   property var ruleDone: null
   property string ruleText: ""
 
   readonly property string ruleScript: "set -eu; umask 022\n"
-    + "pat='^KERNEL==\"hidraw\\*\", ATTRS\\{idVendor\\}==\"[0-9a-f]{4}\"(, ATTRS\\{idProduct\\}==\"[0-9a-f]{4}\")?, MODE=\"0660\", TAG\\+=\"uaccess\"$'\n"
+    + "pair='^SUBSYSTEMS==\"usb\", ATTRS\\{idVendor\\}==\"[0-9a-f]{4}\", ATTRS\\{idProduct\\}==\"[0-9a-f]{4}\", GOTO=\"mousectrl_(config|pointer)\"$'\n"
+    + "want='ACTION==\"remove\", GOTO=\"mousectrl_end\"\n"
+    + "KERNEL!=\"hidraw*\", GOTO=\"mousectrl_end\"\n"
+    + "PAIR\n"
+    + "GOTO=\"mousectrl_end\"\n"
+    + "LABEL=\"mousectrl_config\"\n"
+    + "SUBSYSTEMS==\"usb\", ATTRS{bInterfaceProtocol}==\"00\", MODE=\"0660\", TAG+=\"uaccess\"\n"
+    + "GOTO=\"mousectrl_end\"\n"
+    + "LABEL=\"mousectrl_pointer\"\n"
+    + "SUBSYSTEMS==\"usb\", ATTRS{bInterfaceProtocol}==\"02\", MODE=\"0660\", TAG+=\"uaccess\"\n"
+    + "LABEL=\"mousectrl_end\"'\n"
     + "text=$(/usr/bin/head -c 65537)\n"
     + "[ ${#text} -le 65536 ] || exit 3\n"
     + "rules=$(printf '%s\\n' \"$text\" | /usr/bin/grep -vE '^(#.*)?$' || true)\n"
-    + "[ -n \"$rules\" ] || exit 4\n"
-    + "if printf '%s\\n' \"$rules\" | /usr/bin/grep -qvE \"$pat\"; then exit 4; fi\n"
+    + "if printf '%s\\n' \"$rules\" | /usr/bin/grep -qx 'PAIR'; then exit 4; fi\n"
+    + "shape=$(printf '%s\\n' \"$rules\" | /usr/bin/sed -E \"s/$pair/PAIR/\" | /usr/bin/awk '$0 == \"PAIR\" && last == \"PAIR\" { next } { print; last = $0 }')\n"
+    + "[ \"$shape\" = \"$want\" ] || exit 4\n"
     + "printf '%s\\n' \"$text\" | /usr/bin/install -o root -g root -m 0644 /dev/stdin \"$1\"\n"
     + "/usr/bin/udevadm control --reload-rules\n"
     + "/usr/bin/udevadm trigger --subsystem-match=hidraw --action=change\n"
