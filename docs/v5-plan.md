@@ -118,8 +118,9 @@ gaps are visible. The `ui` hints decide what is hidden (`hideRippleControl`,
    changes for set-up mice. Check on the HSK that every OpenMouse reading
    matches `gwolves_hts`, and with the X2H through the 4K receiver.
 2. **Writes.** The write test and writes through `set*`, read back through
-   `readStatus`. Tested on both mice, then OpenMouse moves first in the
-   registry order.
+   `readStatus`. Tested on both mice. Our families stay first in the
+   registry order until phase 6: OpenMouse first would cost the HSK its
+   stage table and colors.
 3. **Setup and access.** Detect labels each mouse by its OpenMouse driver
    and verified state; the udev rule is built from set-up mice.
 4. **Panel.** `buttons` kind and renderer; single-DPI fallback for drivers
@@ -166,3 +167,12 @@ gaps are visible. The `ui` hints decide what is hidden (`hideRippleControl`,
   driver claimed the mouse. They now count only for the driver the profile
   was saved with (`profileCurrent` in `capabilities`); another driver starts
   locked and its writes are refused until the setup runs again.
+
+**Phase 2 (writes): HSK done, X2H to do.** With `--prefer-openmouse
+test-write` on the HSK (2026-12-03), every writable setting passed and was
+restored: motion sync, angle snapping, lift-off (Low/High), sleep (30/60 s),
+polling rate (1000/2000 Hz) and DPI (400/450). A read through `gwolves_hts`
+afterwards showed all seven stages and colors unchanged. The HSK's 30 s
+sleep timer means it must be moved during tests; OpenMouse's XVI driver
+reports a sleeping mouse as "did not answer command 0x81" where ours says
+the mouse is not linked (worth an upstream note).
