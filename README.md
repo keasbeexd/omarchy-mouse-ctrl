@@ -250,4 +250,5 @@ driver, with `scripts/analyze-driver.py` and a
 
 ## Licence
 
-MIT — see [LICENSE](LICENSE).
+AGPL-3.0-or-later, Copyright (c) 2026 Marc @keasbeexd; see [LICENSE](LICENSE).
+Versions up to 4.0.4 were released under MIT.

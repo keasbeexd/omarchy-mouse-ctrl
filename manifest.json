@@ -4,7 +4,7 @@
   "name": "Mouse CTRL",
   "version": "4.0.4",
   "author": "Marc @keasbeexd",
-  "license": "MIT",
+  "license": "AGPL-3.0-or-later",
   "description": "Battery, DPI stages, LED colors, polling rate and sensor settings for G-Wolves and Pulsar mice, with a guided in-panel setup; libratbag mice and any other mouse get a read-only view.",
   "kinds": [
     "bar-widget"
