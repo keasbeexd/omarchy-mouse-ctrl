@@ -102,7 +102,7 @@ client's `MouseStatus`, its `ui` hints and the `set*` methods it has.
 | `sleepTimeout`, `getSleepOptions()` | `duration` | `setSleepTimeout` |
 | `debounceMs` | `enum` | `setDebounceTime` |
 | `firmware`, `connectionType`, `connectionDetail` | `info` | none |
-| `buttonMappings`, `buttonOptions` | new kind `buttons` | `setButtonMapping` |
+| `buttonMappings`, `buttonOptions` | one `enum` per button, `buttons` group | `setButtonMapping` |
 | `lighting` | new kind `lighting` (later) | per driver |
 
 Fields with no mapping are shown nowhere and listed in **Copy report**, so
@@ -211,3 +211,23 @@ the sleep timer shows only when a driver lists its choices, because
   unchanged, so `install.sh`, `Model.js` and the root script need nothing.
 - Not exercised in the panel yet: no mouse here falls to OpenMouse without
   `--prefer-openmouse`, and the panel's backend has no such switch.
+
+**Phase 4 (panel): buttons done; lighting not started.**
+
+- Buttons need no new kind: each button is an `enum` capability
+  (`buttonBack`, ...) in a new `buttons` group (panel section BUTTONS),
+  written with `setButtonMapping`. The left button and the driver's
+  `fixedButtons` are read-only, so a mapping can never take away the click
+  needed to undo it.
+- A choice with more than six options draws as one `‹ value ›` control
+  (`Model.segmented`); the keyboard's h/l steps it as before. Option strings
+  that `plain()` would change are dropped, because the shell's Button
+  cannot be pinned to plain text.
+- A driver with no stage table shows one DPI chip through the existing
+  stage view; no separate single-DPI control was needed.
+- Seen live (2026-12-03) with the installed plugin switched to this branch
+  and OpenMouse first: header "OPENMOUSE (G-WOLVES)", one DPI chip, the
+  BUTTONS section; with a temporary OpenMouse profile in which the Back
+  button passed its write test (Backward -> Forward -> Backward), Back drew
+  as `‹ Backward ›` and the rest stayed locked. The owner's profile and the
+  installed plugin were restored afterwards.
