@@ -197,3 +197,20 @@ test("cleanRatbag validates ratbagd readings and marks the live stage", () => {
   assert.equal(M.ratbagStagesText(r), "800  [1600]")
   assert.equal(M.cleanRatbag(null), null)
 })
+
+test("button choices: a buttons section, markup-free options, and the cycler past six", () => {
+  const caps = M.cleanCapabilities({ capabilities: [
+    { id: "buttonBack", kind: "enum", group: "buttons", label: "Back", writable: true,
+      options: ["Backward", "Forward", "DPI Loop", "DPI+", "DPI-", "Disable", "<img src=x>", "Middle Click"] },
+    { id: "pollingRate", kind: "enum", group: "performance", options: [1000, 2000, 4000], writable: true },
+  ] })
+  const back = M.findCap(caps, "buttonBack")
+  assert.deepEqual(Array.from(back.options), ["Backward", "Forward", "DPI Loop", "DPI+", "DPI-", "Disable", "Middle Click"])
+  assert.equal(M.segmented(back), false)
+  assert.equal(M.segmented(M.findCap(caps, "pollingRate")), true)
+  assert.deepEqual(Array.from(M.settingSections(caps).map((s) => s.title)), ["PERFORMANCE", "BUTTONS"])
+  assert.equal(M.cleanValue(back, "Backward"), "Backward")
+  assert.equal(M.cleanValue(back, "<b>x</b>"), undefined)
+  assert.equal(M.steppedValue(back, "Disable", 1), "Middle Click")
+  assert.equal(M.steppedValue(back, "Middle Click", 1), undefined)
+})

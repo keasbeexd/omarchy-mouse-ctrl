@@ -33,6 +33,7 @@ const SETTERS = new Set([
   "setDpi", "setDpiStageValue", "setDpiStageColor", "setDpiStageCount", "setActiveDpiStage",
   "setPollingRate", "setLiftOffDistance", "setMotionSync", "setAngleSnapping",
   "setRippleControl", "setTurboMode", "setPerformanceMode", "setSleepTimeout", "setDebounceTime",
+  "setButtonMapping",
 ]);
 const NODE_RE = /^hidraw[0-9]{1,4}$/;
 

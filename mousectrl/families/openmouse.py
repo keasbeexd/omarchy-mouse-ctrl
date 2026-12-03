@@ -421,6 +421,44 @@ def _build(status: dict, methods: set[str], options: dict) -> list[_Entry]:
             values = list(range(0, int(options["debounceMax"]) + 1))
         out.append(_numeric("debounce", "Debounce", "debounceMs", "setDebounceTime",
                             values, "ms", "performance", can))
+    out.extend(_buttons(status, can))
+    return out
+
+
+_MAX_BUTTONS = 16
+_MAX_OPTION_TEXT = 32
+# The primary click is never remapped from here: a mapping that takes it away
+# would leave no way to click the panel to undo it.
+_PRIMARY = "Left"
+
+
+def _buttons(status: dict, can: Callable[[str], bool]) -> list[_Entry]:
+    """One choice per button, from the driver's own button and action names."""
+    mappings, choices = status.get("buttonMappings"), status.get("buttonOptions")
+    if not isinstance(mappings, dict) or not isinstance(choices, list):
+        return []
+    options = tuple(dict.fromkeys(
+        c for c in choices if isinstance(c, str) and 0 < len(c) <= _MAX_OPTION_TEXT))
+    if not options or len(options) > 32:
+        return []
+    fixed = {b for b in status.get("fixedButtons") or [] if isinstance(b, str)}
+    out: list[_Entry] = []
+    seen: set[str] = set()
+    for name in list(mappings)[:_MAX_BUTTONS]:
+        if not isinstance(name, str) or not isinstance(mappings[name], str):
+            continue
+        cap_id = "button" + "".join(ch for ch in name if ch.isascii() and ch.isalnum())[:24]
+        if cap_id == "button" or cap_id in seen:
+            continue
+        seen.add(cap_id)
+        read_only = name == _PRIMARY or name in fixed or not can("setButtonMapping")
+        cap = Capability(cap_id, "enum", name[:_MAX_OPTION_TEXT], UNTESTED, read_only=read_only,
+                         options=options, group="buttons")
+        out.append(_Entry(
+            cap,
+            lambda s, n=name: str((s.get("buttonMappings") or {}).get(n, "")),
+            None if read_only else (lambda drv, old, new, n=name: drv.call("setButtonMapping", n, new)),
+        ))
     return out
 
 

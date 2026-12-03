@@ -30,8 +30,8 @@ function plain(text, limit) {
 
 var KINDS = ["battery", "dpiStages", "enum", "toggle", "duration", "info"]
 // Panel sections in display order; "device" is the footer.
-var GROUPS = ["dpi", "performance", "sensor", "power", "device"]
-var GROUP_TITLES = { dpi: "DPI", performance: "PERFORMANCE", sensor: "SENSOR", power: "POWER", device: "" }
+var GROUPS = ["dpi", "performance", "sensor", "power", "buttons", "device"]
+var GROUP_TITLES = { dpi: "DPI", performance: "PERFORMANCE", sensor: "SENSOR", power: "POWER", buttons: "BUTTONS", device: "" }
 var CAP_ID = /^[a-z][a-zA-Z0-9]{0,31}$/
 var COLOR = /^#[0-9a-f]{6}$/
 var MAX_DEVICES = 16
@@ -72,7 +72,9 @@ function cleanCapability(c) {
   if (Array.isArray(c.options))
     for (var i = 0; i < c.options.length && options.length < MAX_OPTIONS; i++) {
       var o = c.options[i]
-      if (isInt(o) || (typeof o === "string" && o.length <= 32)) options.push(o)
+      // Options are drawn by the shell's Button, which cannot be pinned to
+      // plain text: a string that plain() would change is dropped, not fixed.
+      if (isInt(o) || (typeof o === "string" && o.length <= 32 && plain(o, 32) === o)) options.push(o)
     }
   if (c.kind === "enum" && options.length === 0) return null
   return {
@@ -133,7 +135,7 @@ function cleanValue(cap, v) {
   }
   if (cap.kind === "toggle") return typeof v === "boolean" ? v : undefined
   if (cap.kind === "duration") return isInt(v) ? v : undefined
-  if (cap.kind === "enum") return (isInt(v) || typeof v === "string") ? v : undefined
+  if (cap.kind === "enum") return (isInt(v) || (typeof v === "string" && v.length <= 32 && plain(v, 32) === v)) ? v : undefined
   if (cap.kind === "info") return typeof v === "string" ? plain(v, 60) : undefined
   return undefined
 }
@@ -296,6 +298,14 @@ function rowIndex(rows, type, capId) {
   for (var i = 0; i < rows.length; i++)
     if (rows[i].type === type && (capId === undefined || rows[i].capId === capId)) return i
   return -1
+}
+
+// Choices with more options than this are drawn as one "‹ value ›" control
+// instead of a segment per option.
+var MAX_SEGMENTS = 6
+
+function segmented(cap) {
+  return cap.kind === "enum" && cap.options.length <= MAX_SEGMENTS
 }
 
 // The value an h/l press moves a setting to, or undefined at either end.

@@ -81,6 +81,28 @@ class BuildTest(unittest.TestCase):
         cap = build(HSK_STATUS, HSK_METHODS, options)["sleepSeconds"].cap
         self.assertEqual((cap.kind, cap.minimum, cap.maximum, cap.step), ("duration", 30, 600, 30))
 
+    def test_buttons_are_choices_and_the_primary_click_stays_put(self):
+        status = dict(HSK_STATUS, buttonMappings={
+            "Left": "Left Click", "Right": "Right Click", "Middle": "Middle Click",
+            "Back": "Backward", "Forward": "Forward", "DPI": "DPI Loop"},
+            buttonOptions=["Left Click", "Right Click", "Middle Click", "Backward", "Forward",
+                           "DPI Loop", "DPI+", "DPI-", "Disable"], fixedButtons=["DPI"])
+        table = build(status, HSK_METHODS, HSK_OPTIONS)
+        buttons = [k for k, e in table.items() if e.cap.group == "buttons"]
+        self.assertEqual(buttons, ["buttonLeft", "buttonRight", "buttonMiddle", "buttonBack",
+                                   "buttonForward", "buttonDPI"])
+        self.assertFalse(table["buttonLeft"].cap.writable_by_driver)
+        self.assertFalse(table["buttonDPI"].cap.writable_by_driver)  # fixedButtons
+        self.assertTrue(table["buttonBack"].cap.writable_by_driver)
+        self.assertEqual(table["buttonBack"].read(status), "Backward")
+        drv = FakeDrv({"setButtonMapping"})
+        table["buttonBack"].write(drv, "Backward", "Disable")
+        self.assertEqual(drv.calls, [("setButtonMapping", "Back", "Disable")])
+
+    def test_buttons_need_a_mapping_and_options(self):
+        table = build(dict(HSK_STATUS, buttonMappings={"Left": "Left Click"}), HSK_METHODS, HSK_OPTIONS)
+        self.assertFalse(any(e.cap.group == "buttons" for e in table.values()))
+
     def test_stage_table_with_colors(self):
         table = build(STAGE_STATUS, STAGE_METHODS)
         cap = table["dpiStages"].cap
@@ -216,9 +238,9 @@ class RealHostTest(unittest.TestCase):
             with self.assertRaisesRegex(ProtocolFailure, "no session"):
                 host.request("describe", 5, session=99)
             opened = host.request("open", 15, nodes=nodes, node="hidraw6")
-            with self.assertRaisesRegex(ProtocolFailure, "no method setButtonMapping"):
-                host.request("call", 5, session=opened["session"], method="setButtonMapping",
-                             args=["Left", "Disable"])
+            with self.assertRaisesRegex(ProtocolFailure, "no method setVerifiedByte"):
+                host.request("call", 5, session=opened["session"], method="setVerifiedByte",
+                             args=[0, 0, "x"])
         finally:
             host.stop()
 

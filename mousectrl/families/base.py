@@ -27,7 +27,7 @@ from ..fingerprint import Fingerprint, Node
 KINDS = ("battery", "dpiStages", "enum", "toggle", "duration", "info")
 # Panel sections, in display order. "device" holds read-only facts shown in
 # the footer.
-GROUPS = ("dpi", "performance", "sensor", "power", "device")
+GROUPS = ("dpi", "performance", "sensor", "power", "buttons", "device")
 _DEFAULT_GROUP = {"battery": "device", "info": "device", "dpiStages": "dpi"}
 READ_ONLY_KINDS = ("battery", "info")
 

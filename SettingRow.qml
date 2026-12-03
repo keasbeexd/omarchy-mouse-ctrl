@@ -65,17 +65,17 @@ Item {
     }
 
     // A segmented control spanning the whole column, one equal segment per
-    // option, however many the capability declares.
+    // option, for a choice short enough to show every option at once.
     Row {
       id: segments
-      visible: root.cap.writable && root.cap.kind === "enum"
+      visible: root.cap.writable && Model.segmented(root.cap)
       anchors.fill: parent
       anchors.topMargin: Style.space(1)
       anchors.bottomMargin: Style.space(1)
       spacing: Style.space(3)
 
       Repeater {
-        model: root.cap.kind === "enum" ? root.cap.options : []
+        model: Model.segmented(root.cap) ? root.cap.options : []
 
         Button {
           required property var modelData
@@ -93,6 +93,66 @@ Item {
           onClicked: if (root.editable && modelData !== root.value) root.changeRequested(modelData)
           onHovered: function(on) { if (on) root.rowHovered() }
         }
+      }
+    }
+
+    // A longer choice (a button's actions): the current option between
+    // previous and next buttons, stepped like the keyboard's h/l.
+    Row {
+      id: cycler
+      visible: root.cap.writable && root.cap.kind === "enum" && !Model.segmented(root.cap)
+      anchors.fill: parent
+      anchors.topMargin: Style.space(1)
+      anchors.bottomMargin: Style.space(1)
+      spacing: Style.space(3)
+
+      function step(delta) {
+        var next = Model.steppedValue(root.cap, root.value, delta)
+        if (root.editable && next !== undefined) root.changeRequested(next)
+      }
+
+      Button {
+        width: height
+        height: cycler.height
+        text: "‹"
+        enabled: Model.steppedValue(root.cap, root.value, -1) !== undefined
+        bordered: true
+        foreground: root.foreground
+        accent: root.accent
+        fontFamily: root.fontFamily
+        fontSize: Style.font.bodySmall
+        onClicked: cycler.step(-1)
+        onHovered: function(on) { if (on) root.rowHovered() }
+      }
+
+      Button {
+        width: cycler.width - cycler.height * 2 - cycler.spacing * 2
+        height: cycler.height
+        horizontalPadding: Style.space(2)
+        text: Model.optionLabel(root.cap, root.value)
+        selected: true
+        hasCursor: root.hasCursor
+        bordered: true
+        foreground: root.foreground
+        accent: root.accent
+        fontFamily: root.fontFamily
+        fontSize: Style.font.bodySmall
+        onClicked: cycler.step(1)
+        onHovered: function(on) { if (on) root.rowHovered() }
+      }
+
+      Button {
+        width: height
+        height: cycler.height
+        text: "›"
+        enabled: Model.steppedValue(root.cap, root.value, 1) !== undefined
+        bordered: true
+        foreground: root.foreground
+        accent: root.accent
+        fontFamily: root.fontFamily
+        fontSize: Style.font.bodySmall
+        onClicked: cycler.step(1)
+        onHovered: function(on) { if (on) root.rowHovered() }
       }
     }
 
