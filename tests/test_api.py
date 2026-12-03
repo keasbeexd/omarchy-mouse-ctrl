@@ -175,6 +175,46 @@ class ProfileDriverTest(ApiTestCase):
             self.api.save_profile(KEY, "HSK", {"motionSync": {"state": "tested"}})
 
 
+class OpenMouseLikeDriver(FakeDriver):
+    """A family with no fixed ids that names its grant per mouse, like OpenMouse."""
+
+    family = "openlike"
+    product_ids = frozenset()
+
+    @classmethod
+    def access_target(cls, fingerprint):
+        return "config"
+
+    @classmethod
+    def display_title(cls, fingerprint):
+        return "OpenLike (Fake)"
+
+
+class AccessTargetTest(ApiTestCase):
+    def setUp(self):
+        super().setUp()
+        self.api._families = (OpenMouseLikeDriver,)
+
+    def test_a_mouse_being_set_up_gets_its_drivers_grant(self):
+        text = self.api.udev_rule(["33e4:5807"])["text"]
+        self.assertIn('ATTRS{idProduct}=="5807", GOTO="mousectrl_config"', text)
+        self.assertNotIn('ATTRS{idProduct}=="5807", GOTO="mousectrl_pointer"', text)
+
+    def test_an_unclaimed_pair_still_gets_only_the_pointer_grant(self):
+        text = self.api.udev_rule(["1234:abcd"])["text"]
+        self.assertIn('ATTRS{idProduct}=="abcd", GOTO="mousectrl_pointer"', text)
+
+    def test_the_saved_profile_keeps_the_grant(self):
+        saved = self.api.save_profile(KEY, "HSK", {})["profile"]
+        self.assertEqual(saved["access"], "config")
+        text = self.api.udev_rule()["text"]
+        self.assertIn('ATTRS{idProduct}=="5807", GOTO="mousectrl_config"', text)
+
+    def test_devices_carry_the_drivers_title(self):
+        device = self.api.devices()["devices"][0]
+        self.assertEqual(device["family"], {"id": "openlike", "title": "OpenLike (Fake)"})
+
+
 class ServerTest(ApiTestCase):
     def reply(self, line):
         return Server(self.api, io.StringIO()).handle_line(line.encode())

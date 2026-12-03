@@ -61,8 +61,9 @@ LABEL="mousectrl_config"
 SUBSYSTEMS=="usb", ATTRS{bInterfaceProtocol}=="00", MODE="0660", TAG+="uaccess"
 GOTO="mousectrl_end"
 
-# A mouse set up without a family driver: its pointer interface only, which
-# is what measuring the polling rate reads.
+# A mouse whose driver speaks over its pointer interface, or one set up
+# without a driver: that interface only, which is also what measuring the
+# polling rate reads.
 LABEL="mousectrl_pointer"
 SUBSYSTEMS=="usb", ATTRS{bInterfaceProtocol}=="02", MODE="0660", TAG+="uaccess"
 
@@ -99,8 +100,10 @@ def _pair_line(vid: int, pid: int, target: str) -> str:
 def render(
     families: tuple[type[Driver], ...],
     profiles: list[Profile],
-    extra_pairs: tuple[tuple[int, int], ...] = (),
+    extra_pairs: tuple[tuple, ...] = (),
 ) -> str:
+    """`extra_pairs` holds (vid, pid) for a pointer grant, or (vid, pid,
+    target) with target CONFIG or POINTER for a mouse being set up."""
     config: dict[tuple[int, int], str] = {}
     for family in families:
         for vid, pid in family.supported_ids():
@@ -110,9 +113,15 @@ def render(
     for profile in profiles:
         vid = int(profile.vendor_id, 16)
         for pid in profile.product_ids:
-            pointer.setdefault((vid, int(pid, 16)), f"profile {profile.id}")
-    for vid, pid in extra_pairs:
-        pointer.setdefault((vid, pid), "requested")
+            if profile.access == CONFIG:
+                config.setdefault((vid, int(pid, 16)), f"profile {profile.id}")
+            else:
+                pointer.setdefault((vid, int(pid, 16)), f"profile {profile.id}")
+    for vid, pid, *rest in extra_pairs:
+        if rest and rest[0] == CONFIG:
+            config.setdefault((vid, pid), "being set up")
+        else:
+            pointer.setdefault((vid, pid), "requested")
 
     sections = [_HEADER]
     last = None

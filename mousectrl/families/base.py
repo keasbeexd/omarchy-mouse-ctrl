@@ -196,6 +196,17 @@ class Driver(ABC):
         """
 
     @classmethod
+    def display_title(cls, fingerprint: Fingerprint) -> str:
+        """How the setup labels this mouse's driver."""
+        return cls.title
+
+    @classmethod
+    def access_target(cls, fingerprint: Fingerprint) -> str | None:
+        """The udev grant a mouse not in supported_ids needs; a family's own
+        ids are already granted their config interface."""
+        return None
+
+    @classmethod
     def supported_ids(cls) -> frozenset[tuple[int, int]]:
         """Every (vendor, product) pair this family claims."""
         return frozenset((vid, pid) for vid in cls.vendor_ids for pid in cls.product_ids)

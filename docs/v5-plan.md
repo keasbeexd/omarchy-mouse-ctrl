@@ -191,3 +191,23 @@ Hardening from the X2H: the host now calls only the 14 setters the adapter
 maps (the Pulsar client also has raw flash and link-control setters), and
 the sleep timer shows only when a driver lists its choices, because
 `sleepTimeout` is in the driver's own unit (tens of seconds for Pulsar).
+
+**Phase 3 (setup and access): done.**
+
+- Setup's device list names the driver: "supported: OpenMouse (G-Wolves)"
+  (the host reports `deviceBrand`); our families keep their own titles.
+- The access step always asks for a grant for the mouse being set up, and
+  the server decides which: a family's own ids and an OpenMouse mouse whose
+  driver talks over a vendor interface get the settings interface
+  (`mousectrl_config`); one whose driver talks over the boot-mouse
+  interface gets that one (`mousectrl_pointer`); anything else, the pointer
+  interface for measuring, as before.
+- A mouse whose OpenMouse driver would need its boot-keyboard interface is
+  not claimed at all (read access there exposes keystrokes); it falls
+  through to ratbagd or the read-only view.
+- Profiles record that grant (`"access": "config" | "pointer"`, optional,
+  so v4 profiles load unchanged), and the udev rule is built from them, so
+  set-up mice keep access without a fixed product list. The rule's shape is
+  unchanged, so `install.sh`, `Model.js` and the root script need nothing.
+- Not exercised in the panel yet: no mouse here falls to OpenMouse without
+  `--prefer-openmouse`, and the panel's backend has no such switch.

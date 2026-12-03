@@ -37,6 +37,15 @@ class ProfilesTest(unittest.TestCase):
         self.assertEqual(loaded, [HSK])
         self.assertEqual(loaded[0].family, "gwolves_hts")
 
+    def test_access_round_trips_and_is_checked(self):
+        x2h = Profile("x2h", "X2H", "family:openmouse", "3554", ("f509",), {}, "config")
+        profiles.save(x2h, self.dir)
+        self.assertEqual(profiles.load_all(self.dir)[0], [x2h])
+        self.assertNotIn("access", HSK.as_dict())
+        doc = dict(x2h.as_dict(), access="keyboard")
+        with self.assertRaisesRegex(ProfileError, "access must be one of"):
+            profiles.from_dict(doc)
+
     def test_missing_directory_is_no_profiles(self):
         self.assertEqual(profiles.load_all(self.dir), ([], []))
 

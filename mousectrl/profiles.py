@@ -30,6 +30,7 @@ SCHEMA_VERSION = 1
 STATES = ("verified", "tested", "readOnly", "rejected")
 WRITABLE_STATES = ("verified", "tested")
 GENERIC_BACKEND = "generic"
+ACCESS_TARGETS = ("", "config", "pointer")
 
 _MAX_FILES = 64
 _MAX_FILE_BYTES = 65536
@@ -65,6 +66,10 @@ class Profile:
     vendor_id: str
     product_ids: tuple[str, ...]
     capabilities: dict[str, CapabilityState] = field(default_factory=dict)
+    # Which interface the udev rule grants for this mouse: "config" (its
+    # settings interface) or "pointer". Empty means the backend decides:
+    # a family's own ids are granted config, a generic profile pointer.
+    access: str = ""
 
     @property
     def family(self) -> str | None:
@@ -87,6 +92,7 @@ class Profile:
                 cap_id: {"state": s.state, "visible": s.visible}
                 for cap_id, s in sorted(self.capabilities.items())
             },
+            **({"access": self.access} if self.access else {}),
         }
 
 
@@ -128,7 +134,9 @@ def from_dict(doc: dict, source: str = "profile") -> Profile:
         visible = entry.get("visible", True)
         _require(isinstance(visible, bool), source, f"capabilities.{cap_id}.visible must be a boolean")
         caps[cap_id] = CapabilityState(entry["state"], visible)
-    return Profile(pid, name, backend, vid, tuple(dict.fromkeys(pids)), caps)
+    access = doc.get("access", "")
+    _require(access in ACCESS_TARGETS, source, f"access must be one of {list(ACCESS_TARGETS)}")
+    return Profile(pid, name, backend, vid, tuple(dict.fromkeys(pids)), caps, access)
 
 
 def load_all(directory: str = PROFILE_DIR) -> tuple[list[Profile], list[str]]:

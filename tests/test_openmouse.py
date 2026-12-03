@@ -98,6 +98,31 @@ class BuildTest(unittest.TestCase):
         self.assertEqual(cap.max_stages, 3)
 
 
+class ConfigNodeTest(unittest.TestCase):
+    def fingerprint(self, boot_protocol):
+        from mousectrl.fingerprint import Fingerprint, Node, parse_descriptor
+        desc = bytes.fromhex("06ffff0900a10109001500250175089540b102c0")
+        node = Node("/dev/hidraw9", 1, boot_protocol, parse_descriptor(desc), desc)
+        return Fingerprint(3, 0x33E4, 0x5807, "Mouse", "usb-1", "", (node,))
+
+    def setUp(self):
+        self._match = openmouse.match
+        openmouse.match = lambda fp: openmouse.Match("hidraw9", "FakeClient", "Fake")
+
+    def tearDown(self):
+        openmouse.match = self._match
+
+    def test_targets_follow_the_interface(self):
+        self.assertEqual(openmouse.OpenMouse.access_target(self.fingerprint(0)), "config")
+        self.assertEqual(openmouse.OpenMouse.access_target(self.fingerprint(2)), "pointer")
+        self.assertEqual(openmouse.OpenMouse.display_title(self.fingerprint(0)), "OpenMouse (Fake)")
+
+    def test_a_keyboard_interface_is_never_claimed(self):
+        fp = self.fingerprint(1)
+        self.assertIsNone(openmouse.OpenMouse.config_node(fp))
+        self.assertFalse(openmouse.OpenMouse.matches(fp))
+
+
 class FakeDrv:
     def __init__(self, methods):
         self.methods = set(methods)
@@ -187,6 +212,7 @@ class RealHostTest(unittest.TestCase):
             reply = host.request("match", 15, nodes=nodes)
             self.assertEqual(reply["match"]["node"], "hidraw6")
             self.assertEqual(reply["match"]["driver"], "GWolvesXviHidClient")
+            self.assertEqual(reply["match"]["brand"], "G-Wolves")
             with self.assertRaisesRegex(ProtocolFailure, "no session"):
                 host.request("describe", 5, session=99)
             opened = host.request("open", 15, nodes=nodes, node="hidraw6")

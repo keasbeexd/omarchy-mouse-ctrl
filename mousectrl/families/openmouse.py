@@ -30,7 +30,7 @@ from typing import Any, Callable, ClassVar
 
 from ..errors import InvalidValue, NoResponse, ProtocolFailure, Unsupported
 from .base import UNTESTED, Capability, Driver
-from ..fingerprint import Fingerprint, Node
+from ..fingerprint import BOOT_PROTOCOL_MOUSE, Fingerprint, Node
 from ..hidraw import HidrawDevice
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -38,6 +38,8 @@ HOST_DIR = os.path.join(ROOT, "host")
 VENDOR_DIR = os.path.join(ROOT, "vendor")
 HOST_SCRIPT = os.path.join(HOST_DIR, "host.mjs")
 NODE = "/usr/bin/node"
+
+BOOT_PROTOCOL_KEYBOARD = 1
 
 FAMILY = "openmouse"
 TITLE = "OpenMouse"
@@ -243,6 +245,7 @@ def shutdown() -> None:
 class Match:
     node: str
     driver: str
+    brand: str = ""
 
 
 _matches: dict[tuple, Match | None] = {}
@@ -261,7 +264,7 @@ def match(fp: Fingerprint) -> Match | None:
             return None
         found = reply.get("match")
         _matches[key] = (
-            Match(str(found["node"]), str(found["driver"])[:64])
+            Match(str(found["node"]), str(found["driver"])[:64], str(found.get("brand") or "")[:32])
             if isinstance(found, dict) and isinstance(found.get("node"), str) else None
         )
         if len(_matches) > 64:
@@ -503,14 +506,34 @@ class OpenMouse(Driver):
 
     @classmethod
     def matches(cls, fingerprint: Fingerprint) -> bool:
-        return match(fingerprint) is not None
+        return cls.config_node(fingerprint) is not None
 
     @classmethod
     def config_node(cls, fingerprint: Fingerprint) -> Node | None:
+        """The node OpenMouse's driver talks to, unless it is a boot keyboard:
+        read access there would expose keystrokes, so such a mouse stays
+        read-only rather than get that grant."""
         found = match(fingerprint)
         if found is None:
             return None
-        return next((n for n in fingerprint.nodes if _node_name(n) == found.node), None)
+        node = next((n for n in fingerprint.nodes if _node_name(n) == found.node), None)
+        if node is None or node.boot_protocol == BOOT_PROTOCOL_KEYBOARD:
+            return None
+        return node
+
+    @classmethod
+    def access_target(cls, fingerprint: Fingerprint) -> str | None:
+        """Which udev grant this mouse needs: "config" for a settings
+        interface, "pointer" when the driver talks over the boot-mouse one."""
+        node = cls.config_node(fingerprint)
+        if node is None:
+            return None
+        return "pointer" if node.boot_protocol == BOOT_PROTOCOL_MOUSE else "config"
+
+    @classmethod
+    def display_title(cls, fingerprint: Fingerprint) -> str:
+        found = match(fingerprint)
+        return f"OpenMouse ({found.brand})" if found and found.brand else TITLE
 
     # --- host plumbing ------------------------------------------------------
 

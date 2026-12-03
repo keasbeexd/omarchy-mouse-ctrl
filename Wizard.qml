@@ -100,7 +100,7 @@ Column {
     if (device && device.accessible) return forward()
     busy = true
     var req = { cmd: "udev-rule" }
-    if (!supported) req.extra = [device.vidpid]
+    req.extra = [device.vidpid]
     backend.call(req, function(reply) {
       busy = false
       if (!reply.ok) return fail(reply)

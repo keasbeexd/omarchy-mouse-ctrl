@@ -175,7 +175,7 @@ class Api:
             out.append({
                 **fp.as_dict(),
                 "accessible": _reachable(fp, family),
-                "family": {"id": family.family, "title": family.title} if family else None,
+                "family": {"id": family.family, "title": family.display_title(fp)} if family else None,
                 "profile": {"id": profile.id, "name": profile.name} if profile else None,
             })
         return {"ok": True, "devices": out, "profileProblems": problems, "version": __version__}
@@ -337,6 +337,7 @@ class Api:
             vendor_id=f"{fp.vendor_id:04x}",
             product_ids=tuple(f"{p:04x}" for p in products),
             capabilities=states,
+            access=(family.access_target(fp) or "") if family else "",
         )
         path = profiles.save(profile, self._profile_dir)
         return {"ok": True, "device": fp.key, "profile": profile.as_dict(), "path": path}
@@ -382,11 +383,23 @@ class Api:
         if len(extra) > _MAX_EXTRA_PAIRS:
             raise InvalidValue(f"at most {_MAX_EXTRA_PAIRS} extra vid:pid pairs")
         pairs = []
+        connected = None
         for item in extra:
             match = _VIDPID_RE.match(item) if isinstance(item, str) else None
             if match is None:
                 raise InvalidValue(f"{item!r} is not a vid:pid pair like 33e4:5807")
-            pairs.append((int(match.group(1), 16), int(match.group(2), 16)))
+            vid, pid = int(match.group(1), 16), int(match.group(2), 16)
+            # A connected mouse being set up gets the grant its driver needs;
+            # anything else only its pointer interface.
+            if connected is None:
+                connected = self._scan()
+            target = None
+            for fp in connected:
+                if (fp.vendor_id, fp.product_id) == (vid, pid):
+                    family = registry.driver_for(fp, self._families)
+                    target = family.access_target(fp) if family else None
+                    break
+            pairs.append((vid, pid, target) if target else (vid, pid))
         loaded, _problems = profiles.load_all(self._profile_dir)
         text = udev.render(self._families, loaded, tuple(pairs))
         return {

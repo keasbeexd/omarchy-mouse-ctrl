@@ -38,7 +38,7 @@ const NODE_RE = /^hidraw[0-9]{1,4}$/;
 
 globalThis.window = globalThis;
 
-const { createSupportedClient, clientSupportScore } =
+const { createSupportedClient, clientSupportScore, deviceBrand } =
   await import(new URL("../vendor/node_modules/@openmouse/protocol/dist/drivers/registry.js", import.meta.url));
 
 // --- framing --------------------------------------------------------------
@@ -199,7 +199,10 @@ const handlers = {
   match({ nodes }) {
     const devices = nodeList(nodes).map((info) => new HostDevice(info, { io: false }));
     const found = best(devices);
-    return { match: found ? { node: found.device.node, driver: found.client.constructor.name, score: found.score } : null };
+    if (!found) return { match: null };
+    let brand = "";
+    try { brand = String(deviceBrand(found.client) ?? "").slice(0, 32); } catch { /* unknown brand */ }
+    return { match: { node: found.device.node, driver: found.client.constructor.name, brand, score: found.score } };
   },
   open({ nodes, node }) {
     const devices = nodeList(nodes).map((info) => new HostDevice(info, { io: true }));
