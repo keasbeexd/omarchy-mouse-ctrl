@@ -150,6 +150,31 @@ class WriteGateTest(ApiTestCase):
         self.assertIsNone(caps["dpi"]["state"])
 
 
+class ProfileDriverTest(ApiTestCase):
+    """A profile's unlocks count only for the driver it was set up with."""
+
+    def save_other(self, **states):
+        caps = {cap_id: CapabilityState(state) for cap_id, state in states.items()}
+        profiles.save(Profile("hsk", "HSK", "family:other", "33e4", ("5807",), caps), self.profile_dir)
+
+    def test_another_drivers_profile_unlocks_nothing(self):
+        self.save_other(pollingRate="verified", motionSync="tested")
+        reply = self.api.capabilities(KEY)
+        self.assertFalse(reply["profileCurrent"])
+        self.assertTrue(all(not c["writable"] and c["state"] is None for c in reply["capabilities"]))
+
+    def test_another_drivers_profile_refuses_writes(self):
+        self.save_other(pollingRate="verified")
+        with self.assertRaisesRegex(WriteRefused, "another driver"):
+            self.api.write(KEY, "pollingRate", 1000)
+        self.assertEqual(FakeDriver.values["pollingRate"], 4000)
+
+    def test_rerun_does_not_carry_tested_states_across_drivers(self):
+        self.save_other(motionSync="tested")
+        with self.assertRaisesRegex(InvalidValue, "not passed a write test"):
+            self.api.save_profile(KEY, "HSK", {"motionSync": {"state": "tested"}})
+
+
 class ServerTest(ApiTestCase):
     def reply(self, line):
         return Server(self.api, io.StringIO()).handle_line(line.encode())

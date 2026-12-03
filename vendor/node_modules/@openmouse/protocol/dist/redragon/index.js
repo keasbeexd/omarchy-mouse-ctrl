@@ -1,0 +1,48 @@
+import { REDRAGON_M612_MODEL } from "./m612.js";
+import { REDRAGON_M724_MODEL } from "./m724.js";
+import { REDRAGON_M901_MODEL } from "./m901.js";
+export const REDRAGON_PRODUCTS = new Map([
+    [0xfc7a, {
+            model: "M724",
+            name: "K1NG 1K",
+            transport: "wired",
+            verified: true,
+            stages: 5,
+            maxDpi: 12400,
+        }],
+    [0xfc61, {
+            model: "M612",
+            name: "Predator M612",
+            transport: "wired",
+            verified: true,
+            stages: 5,
+            maxDpi: 8000,
+        }],
+    // M901-K-2 "Perdition4". The generic Holtek codec table tops out at 12400
+    // DPI; the product page's higher presets come from the vendor app, which
+    // this protocol's captured range does not cover yet.
+    [REDRAGON_M901_MODEL.productId, {
+            model: "M901",
+            name: "M901 Perdition",
+            transport: "wired",
+            verified: true,
+            stages: 5,
+            maxDpi: 12400,
+        }],
+]);
+export const REDRAGON_PRODUCT_IDS = [...REDRAGON_PRODUCTS.keys()];
+/** Codec differences per Holtek PID. */
+export const REDRAGON_MODELS = new Map([
+    [REDRAGON_M724_MODEL.productId, REDRAGON_M724_MODEL],
+    [REDRAGON_M612_MODEL.productId, REDRAGON_M612_MODEL],
+    [REDRAGON_M901_MODEL.productId, REDRAGON_M901_MODEL],
+]);
+export * from "./holtek.js";
+export * from "./m612.js";
+export * from "./m724.js";
+export * from "./m901.js";
+export * from "./deprecated.js";
+export * from "./m690-pro.js";
+export * from "./m719-pro.js";
+export * from "./m991.js";
+//# sourceMappingURL=index.js.map

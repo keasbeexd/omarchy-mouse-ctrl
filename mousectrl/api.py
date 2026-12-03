@@ -184,9 +184,13 @@ class Api:
         fp = self._resolve(key)
         caps = self._on_device(fp, lambda d: self._capabilities(fp, d))
         profile = self._profile_for(fp)
+        # A profile's unlocks were earned with one driver; another driver for
+        # the same mouse starts locked until the setup runs again.
+        current = self._drivers[fp.key].family if fp.key in self._drivers else None
+        same = profile is not None and profile.family == current
         listed = []
         for cap in caps.values():
-            state = profile.capabilities.get(cap.id) if profile else None
+            state = profile.capabilities.get(cap.id) if same else None
             listed.append({
                 **cap.as_dict(),
                 "state": state.state if state else None,
@@ -197,6 +201,7 @@ class Api:
             "ok": True,
             "device": fp.key,
             "profile": profile.as_dict() if profile else None,
+            "profileCurrent": same,
             "capabilities": listed,
         }
 
@@ -232,6 +237,10 @@ class Api:
             )
 
         def do_write(driver: Driver) -> Any:
+            if profile.family != driver.family:
+                raise WriteRefused(
+                    f"{profile.name} was set up with another driver; run the setup again"
+                )
             caps = self._capabilities(fp, driver)
             if capability not in caps:
                 raise InvalidValue(f"{fp.name} has no capability {capability!r}")
@@ -306,7 +315,7 @@ class Api:
         else:
             available = self._on_device(fp, lambda d: self._capabilities(fp, d))
             tested = set(self._tested.get(fp.key, set()))
-            if existing:
+            if existing and existing.family == family.family:
                 tested |= {k for k, v in existing.capabilities.items() if v.state == "tested"}
             for cap_id, entry in capabilities.items():
                 cap = available.get(cap_id)

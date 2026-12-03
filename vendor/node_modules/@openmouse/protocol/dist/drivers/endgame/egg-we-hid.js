@@ -1,0 +1,570 @@
+import { isStaleHandleError } from "./stale-handle.js";
+import { WE_CMD_GET_POWER, WE_CMD_READ_EEPROM, WE_CMD_WRITE_EEPROM, WE_MAX_EEPROM_CHUNK, WE_OFF, WE_PAYLOAD_LEN, WE_REPORT_ID, weBuildCmdPayload, weBuildReadEepromPayload, weBuildWriteEepromPayload, weDecodeProfile, weEncodeLod, weIsValidCpi, wePackScalarPair, weParseReadEepromResponse, weParseWriteEepromResponse, weEncodeReportRate, weIsValidPollingRate, wePatchActiveDpi, WE_POLLING_RATES, } from "@openmouse/protocol/endgame-gear-we";
+/**
+ * Endgame Gear WE-series (OP1we).
+ *
+ * Cable + wireless dongle: FF02 feature 8 ↔ FF01 input 9, checksum sum-to-0x55.
+ * Battery GetPower 0x04; profile ReadEEPROM 0x08 / WriteEEPROM 0x07.
+ * Prefer cable when both are present. Wireless uses the same cmds with
+ * slightly longer spacing between EEPROM chunks.
+ */
+const EGG_VENDOR_ID = 0x3367;
+const OP1WE_CABLE_PIDS = new Set([0x1962, 0x1972]);
+const OP1WE_RECEIVER_PIDS = new Set([0x1961, 0x1970]);
+/** XM2we receiver revisions observed in WebHID hardware reports. */
+const XM2WE_RECEIVER_PIDS = new Set([0x1960, 0x1968, 0x1982]);
+const EGG_8K_PRODUCT_IDS = new Set([0x1964, 0x1966, 0x1976, 0x1978, 0x1980]);
+/**
+ * Wire report ID of the OP1-8K config protocol's command feature report
+ * (EGG_REPORT.command in endgame-gear/op1.ts). The OP1w 4K v2 wireless
+ * receiver reuses PID 0x1970 from the older, unrelated OP1we dongle
+ * (OP1WE_RECEIVER_PIDS below), so PID alone cannot tell them apart — see
+ * issue #107. Any device exposing this feature report speaks the OP1-8K
+ * protocol and must be left to EggOp1HidClient regardless of its PID.
+ */
+const EGG_OP1_COMMAND_REPORT_ID = 0xa1;
+const USAGE_PAGE_CMD = 0xff02;
+const USAGE_PAGE_NOTIFY = 0xff01;
+const REPORT_NOTIFY = 0x09;
+const CMD_TIMEOUT_MS = 900;
+const WIRED_POLL_INTERVAL_MS = 30_000;
+/** Slower status refresh on the dongle to avoid flooding the RF path. */
+const WIRELESS_POLL_INTERVAL_MS = 45_000;
+const WIRELESS_EEPROM_GAP_MS = 35;
+/** Profile bytes needed for DPI + LOD + debounce (+ stages). */
+const PROFILE_END = 0xb5;
+export class EggWeHidClient {
+    /** Max report rate for this model (OEM UI: 125 / 250 / 500 / 1000 Hz). */
+    static MAX_POLLING_HZ = 1000;
+    cmdDevice = null;
+    notifyDevice = null;
+    channelsResolved = false;
+    responseWaiter = null;
+    /** Identity of the in-flight transaction; cleared by close() and replaced by the next one. */
+    activeRequest = null;
+    onInputReport = (event) => {
+        if (event.reportId !== REPORT_NOTIFY)
+            return;
+        const bytes = new Uint8Array(event.data.buffer.slice(event.data.byteOffset, event.data.byteOffset + event.data.byteLength));
+        const waiter = this.responseWaiter;
+        if (!waiter || bytes[0] !== waiter.command)
+            return;
+        window.clearTimeout(waiter.timer);
+        this.responseWaiter = null;
+        waiter.resolve(bytes);
+    };
+    device;
+    constructor(device) {
+        this.device = device;
+    }
+    static fromAuthorizedDevices(devices) {
+        const primary = this.pickDevices(devices)[0];
+        if (!primary)
+            return null;
+        const client = new EggWeHidClient(primary);
+        client.bindPeers(devices);
+        return client;
+    }
+    static isSupported(device) {
+        if (device.vendorId !== EGG_VENDOR_ID)
+            return false;
+        if (EGG_8K_PRODUCT_IDS.has(device.productId))
+            return false;
+        // PID-based exclusion above only covers the wired OP1-8K family. A
+        // receiver PID here (e.g. 0x1970) can also belong to a newer OP1-8K-v2
+        // wireless model that happens to reuse it; the descriptor is the only
+        // reliable signal in that case.
+        if (this.hasOp1EightKCommandReport(device))
+            return false;
+        return OP1WE_CABLE_PIDS.has(device.productId)
+            || OP1WE_RECEIVER_PIDS.has(device.productId)
+            || XM2WE_RECEIVER_PIDS.has(device.productId);
+    }
+    static hasOp1EightKCommandReport(device) {
+        return this.listFeatureReports(device).some((report) => report.reportId === EGG_OP1_COMMAND_REPORT_ID);
+    }
+    static isReceiverDevice(device) {
+        if (OP1WE_RECEIVER_PIDS.has(device.productId) || XM2WE_RECEIVER_PIDS.has(device.productId))
+            return true;
+        const name = (device.productName || "").toLowerCase();
+        return name.includes("receiver") || name.includes("dongle");
+    }
+    static displayNameForDevice(device) {
+        const name = (device.productName || "").toLowerCase();
+        return XM2WE_RECEIVER_PIDS.has(device.productId) || name.includes("xm2")
+            ? "Endgame Gear XM2we"
+            : "Endgame Gear OP1we";
+    }
+    static pickDevices(devices) {
+        // The OP1-8K command report sits on one interface of the 4K v2 dongle
+        // only; its sibling interfaces pass isSupported on their own. Decide per
+        // product: if any interface of this VID/PID speaks OP1-8K, none is WE.
+        // Only Endgame devices can contribute to the exclusion set, so skip the
+        // descriptor walk for every other vendor.
+        const op1Products = new Set(devices
+            .filter((device) => device.vendorId === EGG_VENDOR_ID && this.hasOp1EightKCommandReport(device))
+            .map((device) => `${device.vendorId}:${device.productId}`));
+        const we = devices.filter((device) => this.isSupported(device) && !op1Products.has(`${device.vendorId}:${device.productId}`));
+        if (we.length === 0)
+            return [];
+        const ranked = [...we].sort((left, right) => {
+            const receiverDelta = Number(this.isReceiverDevice(left)) - Number(this.isReceiverDevice(right));
+            if (receiverDelta !== 0)
+                return receiverDelta;
+            return this.supportScore(right) - this.supportScore(left);
+        });
+        return ranked[0] ? [ranked[0]] : [];
+    }
+    static supportScore(device) {
+        if (!this.isSupported(device))
+            return 0;
+        let score = 1;
+        if (OP1WE_CABLE_PIDS.has(device.productId))
+            score += 8;
+        if (OP1WE_RECEIVER_PIDS.has(device.productId))
+            score += 2;
+        if (!this.isReceiverDevice(device))
+            score += 4;
+        const pages = this.usagePages(device);
+        if (pages.has(USAGE_PAGE_CMD))
+            score += 10;
+        if (pages.has(USAGE_PAGE_NOTIFY))
+            score += 10;
+        if (pages.has(0xff04))
+            score += 4;
+        const features = this.listFeatureReports(device);
+        const inputs = this.listInputReports(device);
+        if (features.some((report) => report.reportId === WE_REPORT_ID && report.payloadLength >= 15))
+            score += 6;
+        if (inputs.some((report) => report.reportId === REPORT_NOTIFY && report.payloadLength >= 15))
+            score += 6;
+        if (features.length > 0)
+            score += 2;
+        return score;
+    }
+    get pollIntervalMs() {
+        return this.isWirelessPath() ? WIRELESS_POLL_INTERVAL_MS : WIRED_POLL_INTERVAL_MS;
+    }
+    isWirelessPath() {
+        return EggWeHidClient.isReceiverDevice(this.device);
+    }
+    ownsDevice(device) {
+        return device === this.device
+            || device === this.cmdDevice
+            || device === this.notifyDevice;
+    }
+    displayName() {
+        const devices = [this.device, this.cmdDevice, this.notifyDevice].filter((device) => device !== null);
+        return devices.some((device) => EggWeHidClient.displayNameForDevice(device).includes("XM2we"))
+            ? "Endgame Gear XM2we"
+            : "Endgame Gear OP1we";
+    }
+    /**
+     * Pair FF02 (cmd) + FF01 (notify) for this transport only.
+     * Cable primary → cable peers; receiver primary → receiver peers.
+     */
+    bindPeers(devices) {
+        const wireless = this.isWirelessPath();
+        const peers = devices.filter((candidate) => candidate.vendorId === this.device.vendorId
+            && candidate.productId === this.device.productId
+            && EggWeHidClient.isReceiverDevice(candidate) === wireless);
+        const pool = peers.length > 0 ? peers : [this.device];
+        const cmd = pool.find((d) => EggWeHidClient.hasCmdChannel(d)) ?? null;
+        const notify = pool.find((d) => EggWeHidClient.hasNotifyChannel(d)) ?? null;
+        this.cmdDevice = cmd ?? (EggWeHidClient.hasCmdChannel(this.device) ? this.device : null);
+        this.notifyDevice = notify
+            ?? (EggWeHidClient.hasNotifyChannel(this.device) ? this.device : null);
+        this.channelsResolved = true;
+    }
+    async open() {
+        if (!this.channelsResolved) {
+            const authorized = typeof navigator !== "undefined" && navigator.hid
+                ? await navigator.hid.getDevices()
+                : [];
+            this.bindPeers(authorized);
+        }
+        const channels = this.resolvedChannels();
+        if (!channels) {
+            if (!this.device.opened)
+                await this.device.open();
+            return;
+        }
+        if (!channels.cmd.opened)
+            await channels.cmd.open();
+        if (channels.notify !== channels.cmd && !channels.notify.opened) {
+            await channels.notify.open();
+        }
+        channels.notify.removeEventListener("inputreport", this.onInputReport);
+        channels.notify.addEventListener("inputreport", this.onInputReport);
+    }
+    describeCollections() {
+        const parts = [];
+        const cmd = this.cmdDevice ?? this.device;
+        const notify = this.notifyDevice;
+        const features = EggWeHidClient.listFeatureReports(cmd)
+            .map((report) => `feat 0x${report.reportId.toString(16)}/${report.payloadLength}B`);
+        if (features.length)
+            parts.push(features.join(" · "));
+        if (notify) {
+            const inputs = EggWeHidClient.listInputReports(notify)
+                .filter((report) => report.reportId === REPORT_NOTIFY)
+                .map((report) => `in 0x${report.reportId.toString(16)}/${report.payloadLength}B`);
+            if (inputs.length)
+                parts.push(inputs.join(" · "));
+        }
+        return parts.join(" · ") || "no vendor reports";
+    }
+    getDpiOptions() {
+        const values = [];
+        for (let dpi = 50; dpi <= 12800; dpi += 50)
+            values.push(dpi);
+        return values;
+    }
+    get supportedPollingRates() {
+        // Same four rates as Endgame Gear WE Series software (upper bound 1000 Hz).
+        return [...WE_POLLING_RATES];
+    }
+    async readStatus() {
+        const meta = this.productMeta();
+        const wireless = meta.viaReceiver;
+        let batteryPercent = null;
+        let batteryState = "Unknown";
+        let profile = null;
+        try {
+            await this.open();
+            const battery = await this.readBatteryOnce();
+            batteryPercent = battery.percent;
+            batteryState = battery.state;
+            profile = await this.readProfile();
+        }
+        catch (error) {
+            console.info("[OpenMouse WE] readStatus failed:", error instanceof Error ? error.message : error);
+        }
+        return {
+            brand: "Endgame Gear",
+            name: meta.name,
+            batteryPercent,
+            batteryState,
+            dpi: profile?.dpi ?? 800,
+            pollingRateHz: profile?.pollingRateHz ?? 1000,
+            supportedPollingRates: this.supportedPollingRates,
+            activeProfile: null,
+            connectionType: wireless ? "Wireless" : "Wired",
+            connectionDetail: wireless ? "2.4 GHz receiver" : "USB",
+            debounceMs: null,
+            liftOffDistance: profile?.lod ?? null,
+            // Do not set eggCpiStages — that flag selects OP1 8K advanced UI.
+            firmware: [],
+            ui: {
+                family: "egg-we",
+                settingsReady: profile !== null,
+                hideLodLow: true,
+                hideUnsupportedPollingRates: true,
+                hideProcessingCard: true,
+                forceShowBattery: true,
+                pollingNote: `${meta.name.replace("Endgame Gear ", "")} supports up to 1,000 Hz (125 / 250 / 500 / 1000).`,
+                defaultDisplayName: meta.name,
+            },
+        };
+    }
+    async setDpi(dpi) {
+        if (!weIsValidCpi(dpi) || !this.getDpiOptions().includes(dpi)) {
+            throw new Error("OP1we CPI must be between 50 and 12,800 in 50 CPI steps.");
+        }
+        await this.open();
+        const mem = await this.readProfileMemory();
+        const profile = weDecodeProfile(mem);
+        wePatchActiveDpi(mem, dpi, profile.activeDpiLevel);
+        const off = WE_OFF.dpiStages + profile.activeDpiLevel * WE_OFF.dpiStageBytes;
+        await this.writeEeprom(off, [...mem.subarray(off, off + WE_OFF.dpiStageBytes)]);
+        const confirmed = weDecodeProfile(await this.readProfileMemory());
+        if (confirmed.dpi !== dpi) {
+            throw new Error(`The mouse kept ${confirmed.dpi} CPI instead of ${dpi} CPI.`);
+        }
+        return confirmed.dpi;
+    }
+    async setPollingRate(rate) {
+        if (!weIsValidPollingRate(rate)) {
+            throw new Error("OP1we supports 125, 250, 500, or 1000 Hz report rate.");
+        }
+        await this.open();
+        const encoded = weEncodeReportRate(rate);
+        const [v, c] = wePackScalarPair(encoded);
+        await this.writeEeprom(WE_OFF.reportRate, [v, c]);
+        const confirmed = weDecodeProfile(await this.readProfileMemory());
+        if (confirmed.pollingRateHz !== rate) {
+            throw new Error(`The mouse kept ${confirmed.pollingRateHz.toLocaleString("en-US")} Hz instead of ${rate.toLocaleString("en-US")} Hz.`);
+        }
+        return confirmed.pollingRateHz;
+    }
+    async setLiftOffDistance(value) {
+        if (value === "Low") {
+            throw new Error("The OP1we supports Medium or High lift-off distance only.");
+        }
+        const raw = weEncodeLod(value);
+        await this.open();
+        const [v, c] = wePackScalarPair(raw);
+        await this.writeEeprom(WE_OFF.lod, [v, c]);
+        const profile = weDecodeProfile(await this.readProfileMemory());
+        if (profile.lod !== value) {
+            throw new Error(`The mouse kept ${profile.lod ?? "unknown"} LOD instead of ${value}.`);
+        }
+    }
+    async close() {
+        this.activeRequest = null;
+        if (this.responseWaiter) {
+            window.clearTimeout(this.responseWaiter.timer);
+            this.responseWaiter.reject(new Error("The OP1we device was closed."));
+            this.responseWaiter = null;
+        }
+        const notify = this.notifyDevice;
+        if (notify)
+            notify.removeEventListener("inputreport", this.onInputReport);
+        const unique = new Set([
+            this.device,
+            ...(this.cmdDevice ? [this.cmdDevice] : []),
+            ...(this.notifyDevice ? [this.notifyDevice] : []),
+        ]);
+        for (const device of unique) {
+            if (device.opened)
+                await device.close().catch(() => undefined);
+        }
+    }
+    // ---------------------------------------------------------------------------
+    // Profile EEPROM
+    // ---------------------------------------------------------------------------
+    async readProfile() {
+        return weDecodeProfile(await this.readProfileMemory());
+    }
+    async readProfileMemory() {
+        const mem = new Uint8Array(PROFILE_END);
+        let addr = 0;
+        while (addr < PROFILE_END) {
+            const len = Math.min(WE_MAX_EEPROM_CHUNK, PROFILE_END - addr);
+            const chunk = await this.readEeprom(addr, len);
+            mem.set(chunk, addr);
+            addr += len;
+            // Space RF commands on the dongle so the cursor does not stall.
+            if (this.isWirelessPath() && addr < PROFILE_END) {
+                await this.delay(WIRELESS_EEPROM_GAP_MS);
+            }
+        }
+        return mem;
+    }
+    async readEeprom(addr, length) {
+        const channels = this.requireChannels();
+        const payload = weBuildReadEepromPayload(addr, length);
+        const response = await this.transact(channels, WE_CMD_READ_EEPROM, payload);
+        const data = weParseReadEepromResponse(response, addr, length);
+        if (!data) {
+            throw new Error(`OP1we ReadEEPROM failed at 0x${addr.toString(16)} len=${length} `
+                + `raw=[${this.toHex(response)}]`);
+        }
+        return data;
+    }
+    async writeEeprom(addr, data) {
+        const channels = this.requireChannels();
+        const payload = weBuildWriteEepromPayload(addr, data);
+        const response = await this.transact(channels, WE_CMD_WRITE_EEPROM, payload);
+        if (!weParseWriteEepromResponse(response)) {
+            throw new Error(`OP1we WriteEEPROM failed at 0x${addr.toString(16)} raw=[${this.toHex(response)}]`);
+        }
+        if (this.isWirelessPath())
+            await this.delay(WIRELESS_EEPROM_GAP_MS);
+    }
+    delay(milliseconds) {
+        return new Promise((resolve) => window.setTimeout(resolve, milliseconds));
+    }
+    // ---------------------------------------------------------------------------
+    // GetPower + transport
+    // ---------------------------------------------------------------------------
+    productMeta() {
+        const viaReceiver = EggWeHidClient.isReceiverDevice(this.device);
+        return { name: this.displayName(), wired: !viaReceiver, viaReceiver };
+    }
+    requireChannels() {
+        const channels = this.resolvedChannels();
+        if (!channels) {
+            throw new Error("OP1we vendor channels missing. Authorize FF02 (command) and FF01 (notify).");
+        }
+        return channels;
+    }
+    resolvedChannels() {
+        if (!this.cmdDevice || !EggWeHidClient.hasCmdChannel(this.cmdDevice))
+            return null;
+        const notify = this.notifyDevice
+            ?? (EggWeHidClient.hasNotifyChannel(this.cmdDevice) ? this.cmdDevice : null);
+        if (!notify)
+            return null;
+        return { cmd: this.cmdDevice, notify };
+    }
+    async readBatteryOnce() {
+        try {
+            const channels = this.requireChannels();
+            const payload = weBuildCmdPayload(WE_CMD_GET_POWER);
+            const response = await this.transact(channels, WE_CMD_GET_POWER, payload);
+            const parsed = this.parseGetPowerResponse(response);
+            if (parsed.percent === null)
+                return { percent: null, state: "Unknown" };
+            if (parsed.charging) {
+                return { percent: parsed.percent, state: parsed.percent >= 99 ? "Full" : "Charging" };
+            }
+            return { percent: parsed.percent, state: parsed.percent >= 99 ? "Full" : "Discharging" };
+        }
+        catch {
+            return { percent: null, state: "Unknown" };
+        }
+    }
+    parseGetPowerResponse(response) {
+        let data = response;
+        if (data[0] === REPORT_NOTIFY && data.byteLength > WE_PAYLOAD_LEN - 1) {
+            data = data.subarray(1);
+        }
+        if (data.byteLength < 7)
+            return { percent: null, charging: false };
+        if (data[0] !== WE_CMD_GET_POWER || data[1] !== 0)
+            return { percent: null, charging: false };
+        const power = data[5];
+        if (power === undefined || power > 100)
+            return { percent: null, charging: false };
+        return { percent: power, charging: (data[6] ?? 0) !== 0 };
+    }
+    failWaiter(error) {
+        const waiter = this.responseWaiter;
+        if (!waiter)
+            return;
+        window.clearTimeout(waiter.timer);
+        this.responseWaiter = null;
+        waiter.reject(error);
+    }
+    /**
+     * A stale handle (sleep/resume, USB hiccup) rejects every write until the
+     * device is re-enumerated. On a stale-handle error close the command channel,
+     * reopen and retry once. `isCurrent` is checked after the reopen so a request
+     * that timed out or was closed meanwhile is not resent.
+     */
+    async sendReportRecovering(channels, data, isCurrent = () => true) {
+        try {
+            await channels.cmd.sendFeatureReport(WE_REPORT_ID, data);
+        }
+        catch (error) {
+            if (!isStaleHandleError(error))
+                throw error;
+            await channels.cmd.close().catch(() => undefined);
+            await this.open();
+            if (!isCurrent()) {
+                // close() returned while open() was pending, so open() just re-acquired the
+                // channels. A null activeRequest means shutdown (a newer request would own
+                // its own token), so release them; otherwise leave the newer request alone.
+                if (this.activeRequest === null)
+                    await this.close();
+                throw new Error("The OP1we request was cancelled before it could be retried.");
+            }
+            const fresh = this.resolvedChannels() ?? channels;
+            fresh.notify.removeEventListener("inputreport", this.onInputReport);
+            fresh.notify.addEventListener("inputreport", this.onInputReport);
+            await fresh.cmd.sendFeatureReport(WE_REPORT_ID, data);
+        }
+    }
+    async transact(channels, command, payload) {
+        this.failWaiter(new Error("Superseded by another OP1we request."));
+        if (payload.byteLength !== WE_PAYLOAD_LEN) {
+            throw new Error("WE payload must be 16 bytes.");
+        }
+        channels.notify.removeEventListener("inputreport", this.onInputReport);
+        channels.notify.addEventListener("inputreport", this.onInputReport);
+        // Ensure ArrayBuffer-backed view for WebHID typings.
+        const copy = new Uint8Array(payload);
+        // The response timer starts only once the command is on the wire, so a slow
+        // close+reopen does not eat the reply window. The waiter is registered
+        // before the write resolves so a fast reply is not missed.
+        const token = {};
+        this.activeRequest = token;
+        const responsePromise = new Promise((resolve, reject) => {
+            this.responseWaiter = { command, resolve, reject, timer: 0 };
+        });
+        const waiter = this.responseWaiter;
+        // Swallow rejection noise if we throw before the promise is awaited.
+        responsePromise.catch(() => undefined);
+        try {
+            await this.sendReportRecovering(channels, copy.buffer, () => this.activeRequest === token);
+        }
+        catch (error) {
+            if (this.responseWaiter === waiter)
+                this.responseWaiter = null;
+            if (this.activeRequest === token)
+                this.activeRequest = null;
+            throw error instanceof Error ? error : new Error(String(error));
+        }
+        // Superseded or closed while sending: that path already rejected the promise.
+        if (this.responseWaiter === waiter) {
+            waiter.timer = window.setTimeout(() => {
+                if (this.responseWaiter === waiter)
+                    this.responseWaiter = null;
+                waiter.reject(new Error(`Timed out waiting for OP1we cmd 0x${command.toString(16)}.`));
+            }, CMD_TIMEOUT_MS);
+        }
+        return responsePromise;
+    }
+    toHex(bytes) {
+        return [...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join(" ");
+    }
+    // ---------------------------------------------------------------------------
+    // Descriptor helpers
+    // ---------------------------------------------------------------------------
+    static hasCmdChannel(device) {
+        const pages = this.usagePages(device);
+        if (pages.has(USAGE_PAGE_CMD))
+            return true;
+        return this.listFeatureReports(device)
+            .some((report) => report.reportId === WE_REPORT_ID && report.payloadLength >= 15);
+    }
+    static hasNotifyChannel(device) {
+        const pages = this.usagePages(device);
+        if (pages.has(USAGE_PAGE_NOTIFY))
+            return true;
+        return this.listInputReports(device)
+            .some((report) => report.reportId === REPORT_NOTIFY && report.payloadLength >= 15);
+    }
+    static usagePages(device) {
+        const pages = new Set();
+        const visit = (collections) => {
+            for (const collection of collections ?? []) {
+                pages.add(collection.usagePage);
+                visit(collection.children ?? []);
+            }
+        };
+        visit(device.collections ?? []);
+        return pages;
+    }
+    static listFeatureReports(device) {
+        return this.listReports(device, "featureReports");
+    }
+    static listInputReports(device) {
+        return this.listReports(device, "inputReports");
+    }
+    static listReports(device, kind) {
+        const found = [];
+        const visit = (collections) => {
+            for (const collection of collections ?? []) {
+                for (const report of collection[kind] ?? []) {
+                    found.push({
+                        reportId: report.reportId,
+                        payloadLength: this.reportPayloadLength(report),
+                    });
+                }
+                visit(collection.children ?? []);
+            }
+        };
+        visit(device.collections ?? []);
+        return found;
+    }
+    static reportPayloadLength(report) {
+        let bits = 0;
+        for (const item of report.items ?? []) {
+            bits += item.reportSize * item.reportCount;
+        }
+        return bits === 0 ? 0 : Math.ceil(bits / 8);
+    }
+}
+//# sourceMappingURL=egg-we-hid.js.map

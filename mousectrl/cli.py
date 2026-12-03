@@ -9,6 +9,7 @@ import sys
 from . import __version__
 from .api import Api
 from .errors import MouseCtrlError
+from .families import OPENMOUSE_FIRST, openmouse
 
 
 def _print_json(payload: dict) -> None:
@@ -38,6 +39,8 @@ def _parse_value(text: str):
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="mousectrl", description="Configure supported mice from Linux.")
     parser.add_argument("--version", action="version", version=f"mousectrl {__version__}")
+    parser.add_argument("--prefer-openmouse", action="store_true",
+                        help="try OpenMouse's driver before Mouse CTRL's own families")
     sub = parser.add_subparsers(dest="command", required=True)
 
     devices = sub.add_parser("devices", help="list connected mice")
@@ -80,7 +83,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "serve":
         from .server import serve
         return serve()
-    api = Api()
+    api = Api(families=OPENMOUSE_FIRST) if args.prefer_openmouse else Api()
     try:
         if args.command == "devices":
             payload = api.devices()
@@ -109,4 +112,5 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     finally:
         api.close()
+        openmouse.shutdown()
     return 0

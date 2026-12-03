@@ -75,13 +75,16 @@ host/ (Node, ESM, no dependencies)
   host.mjs              loads vendor/, builds WebHID-shaped devices from the
                         fingerprint the server sends, runs createSupportedClient,
                         readStatus and set*; every report goes back over stdio
-vendor/openmouse-protocol/   pinned dist/*.js + LICENSE + UPSTREAM
+  descriptor.mjs        report descriptor -> WebHID collections
+vendor/node_modules/@openmouse/protocol/   pinned dist/*.js, package.json, LICENSE, UPSTREAM
 ```
 
-Host process: `/usr/bin/node` with a cleared environment, run with Node's
-permission model so it can read only `host/` and `vendor/` (check which
-flags Node 26 offers for network and child processes before relying on
-them). Messages are size-capped JSON lines both ways.
+Host process: `/usr/bin/node --permission` with read access to `host/` and
+`vendor/` only and `--disallow-code-generation-from-strings`, a cleared
+environment and its own process group. Checked on Node 26: file reads
+elsewhere, file writes, child processes and network connections all fail
+with `ERR_ACCESS_DENIED`. Messages are size-capped JSON lines both ways; a
+request that outlives its deadline or an oversized line stops the host.
 
 ### Capability mapping
 
@@ -143,3 +146,23 @@ gaps are visible. The `ui` hints decide what is hidden (`hideRippleControl`,
 - Bluetooth mice: hidraw works, but report-id handling differs; untested.
 - Whether to keep a mouse on `gwolves_hts` after phase 6 if the owner's
   stage colors still are not upstream.
+
+## Progress
+
+**Phase 0 (relicense): done** on the v5 branch; released with 5.0.0.
+
+**Phase 1 (host, read-only): done.**
+
+- Vendored 0.66.0 (288 files, 5.4 MB) with `scripts/update-openmouse.py`.
+  The package imports itself by name (`@openmouse/protocol/...`), so it
+  lives under `vendor/node_modules/` with its `package.json`.
+- `mousectrl/families/openmouse.py` is a family like the others, last in
+  `FAMILIES`; `mousectrl --prefer-openmouse ...` puts it first for testing.
+- On the HSK (`--prefer-openmouse read 33e4:5807`, about 1.2 s cold): the
+  same capability ids as `gwolves_hts`, every value matching. Debounce has
+  a setter but no option list in this driver, so it shows read-only, as in
+  ours. DPI is one stage, since the XVI driver has no stage table.
+- Found and fixed on the way: a profile's unlocks applied to whatever
+  driver claimed the mouse. They now count only for the driver the profile
+  was saved with (`profileCurrent` in `capabilities`); another driver starts
+  locked and its writes are refused until the setup runs again.

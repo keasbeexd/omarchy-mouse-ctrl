@@ -1,0 +1,599 @@
+/**
+ * Corsair's "Bragi" protocol (ckb-next's name; OpenRGB calls it Corsair
+ * Peripheral V2), spoken by the IRONCLAW RGB WIRELESS, the SCIMITAR RGB ELITE
+ * and Corsair's other post-2019 peripherals, over the cable and through
+ * SLIPSTREAM receivers.
+ *
+ * The request layout and the SET ack are confirmed against iCUE in
+ * `captures/corsair-ironclaw-rgb-wireless/`. GET replies, the handshake and
+ * the polling, brightness and angle-snapping properties were captured from a
+ * wired SCIMITAR RGB ELITE in `captures/corsair-scimitar-rgb-elite/`. Property
+ * ids not seen in a capture come from ckb-next (`bragi_proto.h`,
+ * `bragi_common.c`), OpenRGB (`CorsairPeripheralV2Controller.cpp`) and
+ * OpenLinkHub (`ironclawW.go`), which agree with each other.
+ *
+ * Transport: output reports without a report id on the vendor interface
+ * (usage page 0xFF42, interface 1, interrupt endpoints 0x04/0x84). Every
+ * request is answered by an input report of the same size on the same
+ * interface. The size is 64 bytes on the IRONCLAW and 128 bytes on the
+ * SCIMITAR RGB ELITE (its report descriptor declares 128; see the mouse table).
+ *
+ *   request  [0x08 | slot] [command] [property] [0x00] [value, u16 LE]
+ *   reply    [slot]        [command] [status]   [value, LE]
+ *
+ * Slot 0 is the device on the cable: the mouse when wired, the receiver when
+ * wireless. A receiver relays slot n (1–7) to the device paired in that slot.
+ * Nothing here transports bytes; the WebHID client lives in
+ * `src/drivers/corsair/bragi-hid.ts`.
+ */
+export const CORSAIR_BRAGI_USAGE_PAGE = 0xff42;
+/** The default report size; a mouse whose descriptor says otherwise sets `packetSize` in its table entry. */
+export const CORSAIR_BRAGI_PACKET_SIZE = 64;
+/** Byte 0 of every request, OR'd with the slot. */
+export const CORSAIR_BRAGI_MAGIC = 0x08;
+export const CORSAIR_BRAGI_MAX_SLOT = 7;
+export const CORSAIR_BRAGI_COMMAND = {
+    set: 0x01,
+    get: 0x02,
+    closeHandle: 0x05,
+    writeData: 0x06,
+    continueWrite: 0x07,
+    readData: 0x08,
+    probeHandle: 0x09,
+    openHandle: 0x0d,
+};
+/** Handle slot 0 used for direct RGB frames on resource 0x0001. */
+export const CORSAIR_BRAGI_LIGHTING_HANDLE = 0x00;
+/** Handle slot used for short onboard resource reads/writes (closed immediately after). */
+export const CORSAIR_BRAGI_GENERIC_HANDLE = 0x01;
+/** Onboard filesystem resource ids observed on the wired SCIMITAR RGB ELITE. */
+export const CORSAIR_BRAGI_RESOURCE = {
+    /** Direct software RGB framebuffer (15 bytes planar RRRRR GGGGG BBBBB on SCIMITAR RGB ELITE). */
+    directLighting: 0x0001,
+    /** Lists the onboard profile resource ids (e.g. 0x0007, 0x0008, 0x0009). */
+    profileList: 0x000f,
+};
+/** Magic u16 LE header of a profile's settings/DPI table resource (e.g. 0x6d9a). */
+export const CORSAIR_BRAGI_SETTINGS_MAGIC = 0xd43d;
+/** Setting id inside a `0xd43d` profile settings table that pins the side keypad to the profile indicator colour. */
+export const CORSAIR_BRAGI_PROFILE_INDICATOR_COLOR_SETTING = 0x0049;
+/** Magic u16 LE header of a profile's hardware lighting layer list (e.g. 0x6d99). */
+export const CORSAIR_BRAGI_LIGHTING_LIST_MAGIC = 0x6c69;
+/** Magic u16 LE header of a hardware Static lighting layer (e.g. 0x6d72). */
+export const CORSAIR_BRAGI_LIGHTING_STATIC_MAGIC = 0x207e;
+/** Magic u16 LE header of a hardware Spectrum / Rainbow lighting layer (e.g. 0x6d76). */
+export const CORSAIR_BRAGI_LIGHTING_SPECTRUM_MAGIC = 0xa402;
+/** Supported speed stops for hardware Spectrum cycling (1 = Slow, 2 = Medium, 3 = Fast). */
+export const CORSAIR_BRAGI_LIGHTING_SPEEDS = [1, 2, 3];
+/** Physical RGB zones on the wired SCIMITAR RGB ELITE (0x1be3). */
+export const CORSAIR_BRAGI_SCIMITAR_ZONES = [
+    { id: 0, name: "Logo" },
+    { id: 1, name: "Scroll wheel" },
+    { id: 2, name: "Front" },
+    { id: 3, name: "Side" },
+];
+export const CORSAIR_BRAGI_PROPERTY = {
+    /** 1–7 = 8 ms … 0.125 ms, see `CORSAIR_BRAGI_POLLING_RATES`. */
+    pollingRate: 0x01,
+    /** Lighting brightness in tenths of a percent, 0–1000 (SCIMITAR RGB ELITE: iCUE's 0/33/66/100 % steps send 0/330/660/1000). */
+    brightness: 0x02,
+    /** 1 = hardware (onboard settings), 2 = software (iCUE drives the mouse). */
+    mode: 0x03,
+    /** Lift-off distance: 2 = Low, 3 = Medium, 4 = High (verified on SCIMITAR RGB ELITE fw 1.2.21). */
+    liftOffDistance: 0x06,
+    /** Angle snapping, 0 = off, 1 = on (SCIMITAR RGB ELITE). */
+    angleSnapping: 0x07,
+    /** Tenths of a percent, 0–1000. */
+    batteryLevel: 0x0f,
+    batteryStatus: 0x10,
+    vendorId: 0x11,
+    productId: 0x12,
+    firmware: 0x13,
+    /** Enabled onboard DPI stage bitmask (bits 0–4 = stages 1–5; bit 31 = sniper). */
+    dpiMask: 0x1f,
+    /** Live DPI per axis, plain u16 (no scaling). */
+    dpiX: 0x21,
+    dpiY: 0x22,
+    /**
+     * Active onboard DPI stage, 0-based (SCIMITAR RGB ELITE: 0–4, follows the
+     * mouse's own DPI button and survives a replug).
+     */
+    dpiStage: 0x4f,
+    /** Receivers only: bit n is set while the device paired in slot n is connected. */
+    slots: 0x36,
+};
+/** Reply byte 2. Names from OpenRGB's `GetErrorString`; ckb-next agrees on 5. */
+export const CORSAIR_BRAGI_STATUS = {
+    ok: 0x00,
+    invalidValue: 0x01,
+    failed: 0x03,
+    unsupported: 0x05,
+};
+export const CORSAIR_BRAGI_MODE = {
+    hardware: 0x01,
+    software: 0x02,
+};
+/** Polling property value → Hz. ckb-next stores `value - 1` into its 8 ms … 0.125 ms enum. */
+export const CORSAIR_BRAGI_POLLING_RATES = new Map([
+    [1, 125], [2, 250], [3, 500], [4, 1000], [5, 2000], [6, 4000], [7, 8000],
+]);
+/** iCUE's lighting brightness presets (percent), verified on the SCIMITAR RGB ELITE. */
+export const CORSAIR_BRAGI_BRIGHTNESS_LEVELS = [0, 33, 66, 100];
+/** Lift-off height values verified on SCIMITAR RGB ELITE fw 1.2.21 (0, 1, 5, 6 return status 1). */
+export const CORSAIR_BRAGI_LIFT_OFF_LEVELS = {
+    Low: 2,
+    Medium: 3,
+    High: 4,
+};
+/**
+ * Mice by the product id they report over the cable, which is also what a
+ * receiver returns for property 0x12 on their slot (ckb-next names receiver
+ * children this way). The IRONCLAW's DPI range is from iCUE's slider: the
+ * captured values only fit 100–18,000. The SCIMITAR RGB ELITE's range was
+ * probed on the mouse: SET 100 and 18,000 are acked ok, 99 and 18,001 get
+ * status 1 (invalid value) and leave the old value in place.
+ */
+export const CORSAIR_BRAGI_MICE = new Map([
+    [0x1b4c, { name: "IRONCLAW RGB WIRELESS", dpiMin: 100, dpiMax: 18_000 }],
+    [0x1be3, {
+            name: "SCIMITAR RGB ELITE",
+            dpiMin: 100,
+            dpiMax: 18_000,
+            packetSize: 128,
+            commandUsage: 0x01,
+            extraProperties: ["brightness", "angleSnapping", "dpiStage", "liftOffDistance"],
+            verifiedWrites: ["dpi", "brightness", "angleSnapping", "liftOffDistance", "dpiStage", "lighting"],
+            onboardProfileFs: true,
+            lightingZones: CORSAIR_BRAGI_SCIMITAR_ZONES,
+        }],
+]);
+/**
+ * Receivers that relay to paired slots. 0x1bdc carried the ticket-0159
+ * capture; 0x1b66 is the IRONCLAW's stock receiver in ckb-next (`usb.h`).
+ */
+export const CORSAIR_BRAGI_RECEIVERS = new Map([
+    [0x1b66, "IRONCLAW RGB WIRELESS receiver"],
+    [0x1bdc, "SLIPSTREAM WIRELESS USB Receiver"],
+]);
+export const CORSAIR_BRAGI_PRODUCT_IDS = [...CORSAIR_BRAGI_MICE.keys(), ...CORSAIR_BRAGI_RECEIVERS.keys()];
+/** A zero-padded request of `size` bytes (a mouse's `packetSize`). */
+export function corsairBragiPacketOfSize(size, slot, command, property, ...value) {
+    if (!Number.isInteger(slot) || slot < 0 || slot > CORSAIR_BRAGI_MAX_SLOT) {
+        throw new Error(`Corsair Bragi slot must be 0–${CORSAIR_BRAGI_MAX_SLOT}.`);
+    }
+    if (!Number.isInteger(size) || size < 4 + value.length)
+        throw new Error("Corsair Bragi packet size is too small for the request.");
+    const packet = new Uint8Array(size);
+    packet.set([CORSAIR_BRAGI_MAGIC | slot, command, property, 0x00, ...value]);
+    return packet;
+}
+/** A zero-padded 64-byte request. */
+export function corsairBragiPacket(slot, command, property, ...value) {
+    return corsairBragiPacketOfSize(CORSAIR_BRAGI_PACKET_SIZE, slot, command, property, ...value);
+}
+/** The Bragi polling property value for a rate in Hz, or null when the table has none. */
+function pollingValue(hz) {
+    for (const [value, rate] of CORSAIR_BRAGI_POLLING_RATES)
+        if (rate === hz)
+            return value;
+    return null;
+}
+/**
+ * Request encoders. `size` is the mouse's `packetSize` (default 64); pass 128 for the
+ * SCIMITAR RGB ELITE. Only properties listed in a mouse's `verifiedWrites` are sent
+ * by the driver; all SET layouts are tested against captures.
+ */
+export const corsairBragiEncode = {
+    get: (slot, property, size = CORSAIR_BRAGI_PACKET_SIZE) => corsairBragiPacketOfSize(size, slot, CORSAIR_BRAGI_COMMAND.get, property),
+    /**
+     * One DPI axis. iCUE sends X then Y on every change and gets a bare ack
+     * (`01 01 00`) for each. The mouse itself rejects values outside its range
+     * with status 1 (SCIMITAR RGB ELITE: below 100 or above 18,000).
+     * The write is live and volatile: the SCIMITAR RGB ELITE forgets it on a replug.
+     */
+    setDpi: (slot, axis, dpi, size = CORSAIR_BRAGI_PACKET_SIZE) => {
+        if (!Number.isInteger(dpi) || dpi < 1 || dpi > 0xffff)
+            throw new Error("Corsair Bragi DPI must be an integer from 1 to 65535.");
+        const property = axis === "x" ? CORSAIR_BRAGI_PROPERTY.dpiX : CORSAIR_BRAGI_PROPERTY.dpiY;
+        return corsairBragiPacketOfSize(size, slot, CORSAIR_BRAGI_COMMAND.set, property, dpi & 0xff, dpi >> 8);
+    },
+    /**
+     * Polling rate in Hz. The SCIMITAR RGB ELITE stores it and re-enumerates on USB
+     * right after the ack, so the read-back must wait for the device to return.
+     */
+    setPollingRate: (slot, hz, size = CORSAIR_BRAGI_PACKET_SIZE) => {
+        const value = pollingValue(hz);
+        if (value === null)
+            throw new Error(`Corsair Bragi has no polling value for ${hz} Hz.`);
+        return corsairBragiPacketOfSize(size, slot, CORSAIR_BRAGI_COMMAND.set, CORSAIR_BRAGI_PROPERTY.pollingRate, value, 0x00);
+    },
+    /** Lighting brightness as a percentage, sent in tenths of a percent. Stored by the SCIMITAR RGB ELITE. */
+    setBrightness: (slot, percent, size = CORSAIR_BRAGI_PACKET_SIZE) => {
+        if (!Number.isFinite(percent) || percent < 0 || percent > 100)
+            throw new Error("Corsair Bragi brightness must be 0–100 %.");
+        const value = Math.round(percent * 10);
+        return corsairBragiPacketOfSize(size, slot, CORSAIR_BRAGI_COMMAND.set, CORSAIR_BRAGI_PROPERTY.brightness, value & 0xff, value >> 8);
+    },
+    /** Angle snapping on or off. Stored by the SCIMITAR RGB ELITE. */
+    setAngleSnapping: (slot, enabled, size = CORSAIR_BRAGI_PACKET_SIZE) => corsairBragiPacketOfSize(size, slot, CORSAIR_BRAGI_COMMAND.set, CORSAIR_BRAGI_PROPERTY.angleSnapping, enabled ? 1 : 0, 0x00),
+    /** Lift-off distance (`Low` = 2, `Medium` = 3, `High` = 4). Verified on SCIMITAR RGB ELITE fw 1.2.21. */
+    setLiftOffDistance: (slot, level, size = CORSAIR_BRAGI_PACKET_SIZE) => {
+        const raw = Object.hasOwn(CORSAIR_BRAGI_LIFT_OFF_LEVELS, level) ? CORSAIR_BRAGI_LIFT_OFF_LEVELS[level] : undefined;
+        if (raw !== 2 && raw !== 3 && raw !== 4)
+            throw new Error(`Corsair Bragi lift-off distance must be Low, Medium, or High.`);
+        return corsairBragiPacketOfSize(size, slot, CORSAIR_BRAGI_COMMAND.set, CORSAIR_BRAGI_PROPERTY.liftOffDistance, raw, 0x00);
+    },
+    /** Active onboard DPI stage index (0-based; 0–4 on SCIMITAR RGB ELITE). */
+    setDpiStage: (slot, stage, size = CORSAIR_BRAGI_PACKET_SIZE) => {
+        if (!Number.isInteger(stage) || stage < 0 || stage > 0xff)
+            throw new Error("Corsair Bragi DPI stage must be 0–255.");
+        return corsairBragiPacketOfSize(size, slot, CORSAIR_BRAGI_COMMAND.set, CORSAIR_BRAGI_PROPERTY.dpiStage, stage, 0x00);
+    },
+    /** Operating mode (`1` = hardware, `2` = software). Used briefly (`2 → 1`) to reload edited onboard lighting. */
+    setMode: (slot, mode, size = CORSAIR_BRAGI_PACKET_SIZE) => corsairBragiPacketOfSize(size, slot, CORSAIR_BRAGI_COMMAND.set, CORSAIR_BRAGI_PROPERTY.mode, mode, 0x00),
+    /** Open a Bragi filesystem handle on `resourceId` (u16 LE). */
+    openHandle: (slot, handle, resourceId, size = CORSAIR_BRAGI_PACKET_SIZE) => corsairBragiHandlePacket(size, slot, CORSAIR_BRAGI_COMMAND.openHandle, handle, resourceId & 0xff, (resourceId >> 8) & 0xff),
+    /** Query the byte length of an open handle. */
+    probeHandle: (slot, handle, size = CORSAIR_BRAGI_PACKET_SIZE) => corsairBragiHandlePacket(size, slot, CORSAIR_BRAGI_COMMAND.probeHandle, handle),
+    /** Read the next payload chunk from an open handle. */
+    readHandle: (slot, handle, size = CORSAIR_BRAGI_PACKET_SIZE) => corsairBragiHandlePacket(size, slot, CORSAIR_BRAGI_COMMAND.readData, handle),
+    /**
+     * Encodes a complete write to an open Bragi handle: one `0x06` packet carrying
+     * the u32 LE total length + first chunk, followed by `0x07` continue packets
+     * when `data` exceeds `size - 7` bytes.
+     */
+    writeHandle: (slot, handle, data, size = CORSAIR_BRAGI_PACKET_SIZE) => {
+        if (!Number.isInteger(slot) || slot < 0 || slot > CORSAIR_BRAGI_MAX_SLOT) {
+            throw new Error(`Corsair Bragi slot must be 0–${CORSAIR_BRAGI_MAX_SLOT}.`);
+        }
+        if (!Number.isInteger(size) || size < 8)
+            throw new Error("Corsair Bragi packet size must be at least 8 bytes.");
+        const firstCap = size - 7;
+        const contCap = size - 3;
+        const packets = [];
+        const first = new Uint8Array(size);
+        const len = data.length;
+        first.set([
+            CORSAIR_BRAGI_MAGIC | slot,
+            CORSAIR_BRAGI_COMMAND.writeData,
+            handle,
+            len & 0xff,
+            (len >> 8) & 0xff,
+            (len >> 16) & 0xff,
+            (len >>> 24) & 0xff,
+        ]);
+        const firstChunk = data.subarray(0, firstCap);
+        first.set(firstChunk, 7);
+        packets.push(first);
+        for (let offset = firstChunk.length; offset < data.length; offset += contCap) {
+            const next = new Uint8Array(size);
+            next.set([CORSAIR_BRAGI_MAGIC | slot, CORSAIR_BRAGI_COMMAND.continueWrite, handle]);
+            next.set(data.subarray(offset, offset + contCap), 3);
+            packets.push(next);
+        }
+        return packets;
+    },
+    /** Close an open handle (`[0x08 | slot, 0x05, 0x01, handle]`). */
+    closeHandle: (slot, handle, size = CORSAIR_BRAGI_PACKET_SIZE) => corsairBragiHandlePacket(size, slot, CORSAIR_BRAGI_COMMAND.closeHandle, 0x01, handle),
+    /**
+     * Encodes an onboard hardware lighting layer resource (`0x207e` Static or
+     * `0xa402` Spectrum). Static colours are stored as `B, G, R` on the wire
+     * (verified on SCIMITAR RGB ELITE fw 1.2.21).
+     */
+    lightingLayer: (layer) => {
+        const zones = layer.zones.filter((id, idx, arr) => Number.isInteger(id) && id >= 0 && id <= 0xff && arr.indexOf(id) === idx);
+        if (zones.length > 0xff)
+            throw new Error("Corsair Bragi lighting layer supports at most 255 zones.");
+        if (layer.kind === "static") {
+            const [r, g, b] = parseRgbHex(layer.color);
+            const opacity = Math.max(0, Math.min(100, Math.round(layer.opacity)));
+            return new Uint8Array([
+                CORSAIR_BRAGI_LIGHTING_STATIC_MAGIC & 0xff,
+                CORSAIR_BRAGI_LIGHTING_STATIC_MAGIC >> 8,
+                0x01, 0x00, 0x00, 0x00,
+                0x01,
+                opacity,
+                b, g, r,
+                zones.length,
+                ...zones,
+            ]);
+        }
+        if (!Number.isInteger(layer.speed) || layer.speed < 1 || layer.speed > 3) {
+            throw new Error("Corsair Bragi spectrum speed must be 1, 2, or 3.");
+        }
+        const direction = Math.max(0, Math.min(0xff, Math.round(layer.direction)));
+        return new Uint8Array([
+            CORSAIR_BRAGI_LIGHTING_SPECTRUM_MAGIC & 0xff,
+            CORSAIR_BRAGI_LIGHTING_SPECTRUM_MAGIC >> 8,
+            layer.speed,
+            direction,
+            0x00, 0x00, 0x00,
+            zones.length,
+            ...zones,
+        ]);
+    },
+    /**
+     * Encodes a planar direct RGB frame (`RRRRR GGGGG BBBBB`, one byte per LED
+     * per channel) for resource `0x0001`. On the SCIMITAR RGB ELITE (5 LEDs):
+     * 0 = Logo, 1 = Scroll wheel, 2 = Front, 3 = Side keypad, 4 = DPI indicator.
+     */
+    directRgbFrame: (colors) => {
+        const count = colors.length;
+        const frame = new Uint8Array(count * 3);
+        for (let i = 0; i < count; i += 1) {
+            const [r, g, b] = parseRgbHex(colors[i]);
+            frame[i] = r;
+            frame[count + i] = g;
+            frame[count * 2 + i] = b;
+        }
+        return frame;
+    },
+    /**
+     * Inserts or updates a `(u16 id, u32 value)` entry in a `0xd43d` profile
+     * settings table while preserving every other entry verbatim.
+     */
+    upsertProfileSetting: (data, settingId, value) => {
+        if (data.length < 4)
+            return null;
+        const magic = data[0] | (data[1] << 8);
+        if (magic !== CORSAIR_BRAGI_SETTINGS_MAGIC)
+            return null;
+        const count = data[2] | (data[3] << 8);
+        if (4 + count * 6 > data.length)
+            return null;
+        const u32 = value >>> 0;
+        const out = new Uint8Array(data);
+        for (let i = 0; i < count; i += 1) {
+            const off = 4 + i * 6;
+            const id = out[off] | (out[off + 1] << 8);
+            if (id === settingId) {
+                out[off + 2] = u32 & 0xff;
+                out[off + 3] = (u32 >> 8) & 0xff;
+                out[off + 4] = (u32 >> 16) & 0xff;
+                out[off + 5] = (u32 >>> 24) & 0xff;
+                return out;
+            }
+        }
+        if (count >= 0xffff)
+            return null;
+        const appended = new Uint8Array(4 + (count + 1) * 6);
+        appended.set(data.subarray(0, 4 + count * 6), 0);
+        const nextCount = count + 1;
+        appended[2] = nextCount & 0xff;
+        appended[3] = (nextCount >> 8) & 0xff;
+        const tail = 4 + count * 6;
+        appended[tail] = settingId & 0xff;
+        appended[tail + 1] = (settingId >> 8) & 0xff;
+        appended[tail + 2] = u32 & 0xff;
+        appended[tail + 3] = (u32 >> 8) & 0xff;
+        appended[tail + 4] = (u32 >> 16) & 0xff;
+        appended[tail + 5] = (u32 >>> 24) & 0xff;
+        return appended;
+    },
+    /** Encodes `#rrggbb` as a `0x00RRGGBB` u32 for `0xd43d` profile settings (`0x0049`, `0x2f`–`0x34`). */
+    rgb24Value: (color) => {
+        const [r, g, b] = parseRgbHex(color);
+        return ((r << 16) | (g << 8) | b) >>> 0;
+    },
+    /**
+     * Removes a single `(u16 id, u32 value)` entry from a `0xd43d` profile
+     * settings table while preserving every other entry verbatim. Returns `null`
+     * when the table is invalid or does not contain `settingId`.
+     */
+    removeProfileSetting: (data, settingId) => {
+        if (data.length < 4)
+            return null;
+        const magic = data[0] | (data[1] << 8);
+        if (magic !== CORSAIR_BRAGI_SETTINGS_MAGIC)
+            return null;
+        const count = data[2] | (data[3] << 8);
+        if (4 + count * 6 > data.length)
+            return null;
+        const kept = [];
+        let removed = false;
+        for (let i = 0; i < count; i += 1) {
+            const off = 4 + i * 6;
+            const id = data[off] | (data[off + 1] << 8);
+            if (id === settingId) {
+                removed = true;
+                continue;
+            }
+            kept.push(data.subarray(off, off + 6));
+        }
+        if (!removed)
+            return null;
+        const out = new Uint8Array(4 + kept.length * 6);
+        out[0] = data[0];
+        out[1] = data[1];
+        out[2] = kept.length & 0xff;
+        out[3] = (kept.length >> 8) & 0xff;
+        kept.forEach((entry, index) => out.set(entry, 4 + index * 6));
+        return out;
+    },
+};
+function corsairBragiHandlePacket(size, slot, command, ...args) {
+    if (!Number.isInteger(slot) || slot < 0 || slot > CORSAIR_BRAGI_MAX_SLOT) {
+        throw new Error(`Corsair Bragi slot must be 0–${CORSAIR_BRAGI_MAX_SLOT}.`);
+    }
+    if (!Number.isInteger(size) || size < 2 + args.length)
+        throw new Error("Corsair Bragi packet size is too small for the request.");
+    const packet = new Uint8Array(size);
+    packet.set([CORSAIR_BRAGI_MAGIC | slot, command, ...args]);
+    return packet;
+}
+/** True when `reply` answers `request`: same slot (low three bits) and the command echoed. */
+export function corsairBragiIsReplyTo(request, reply) {
+    return reply.length >= 3 && (reply[0] & 0x07) === (request[0] & 0x07) && reply[1] === request[1];
+}
+export function corsairBragiStatusText(status) {
+    switch (status) {
+        case CORSAIR_BRAGI_STATUS.invalidValue: return "invalid value";
+        case CORSAIR_BRAGI_STATUS.failed: return "failed";
+        case CORSAIR_BRAGI_STATUS.unsupported: return "not supported";
+        default: return `error 0x${status.toString(16).padStart(2, "0")}`;
+    }
+}
+export const corsairBragiDecode = {
+    reply: (reply) => {
+        if (reply.length < 7)
+            throw new Error("Corsair Bragi reply is shorter than 7 bytes.");
+        return {
+            slot: reply[0] & 0x07,
+            command: reply[1],
+            status: reply[2],
+            value: (reply[3] | (reply[4] << 8) | (reply[5] << 16) | (reply[6] << 24)) >>> 0,
+        };
+    },
+    /** Bytes 3–4 major and minor, 5–6 build (u16 LE), as OpenLinkHub prints it. */
+    firmware: (reply) => {
+        if (reply.length < 7)
+            throw new Error("Corsair Bragi firmware reply is shorter than 7 bytes.");
+        return `${reply[3]}.${reply[4]}.${reply[5] | (reply[6] << 8)}`;
+    },
+    pollingRateHz: (value) => CORSAIR_BRAGI_POLLING_RATES.get(value) ?? null,
+    /** Tenths of a percent → percent. */
+    batteryPercent: (value) => (value <= 1000 ? Math.round(value / 10) : null),
+    /** Tenths of a percent → percent (SCIMITAR RGB ELITE brightness: 330 → 33). */
+    brightnessPercent: (value) => (value <= 1000 ? Math.round(value / 10) : null),
+    /** 0 off, 1 on; anything else is not a value this mouse has been seen to send. */
+    angleSnapping: (value) => (value === 1 ? true : value === 0 ? false : null),
+    /** 2 = Low, 3 = Medium, 4 = High (SCIMITAR RGB ELITE fw 1.2.21). */
+    liftOffDistance: (value) => value === 2 ? "Low" : value === 3 ? "Medium" : value === 4 ? "High" : null,
+    /** Byte length returned by `probeHandle` (u32 LE at offset 5). */
+    handleSize: (reply) => {
+        if (reply.length < 9)
+            throw new Error("Corsair Bragi probeHandle reply is shorter than 9 bytes.");
+        return (reply[5] | (reply[6] << 8) | (reply[7] << 16) | (reply[8] << 24)) >>> 0;
+    },
+    /** Resource 0x000f: `[u16 type, u16 count, u16 profileId0, ...]`. */
+    profileList: (data) => {
+        if (data.length < 4)
+            return [];
+        const count = data[2] | (data[3] << 8);
+        const ids = [];
+        for (let i = 0; i < count && 4 + (i + 1) * 2 <= data.length; i += 1) {
+            ids.push(data[4 + i * 2] | (data[5 + i * 2] << 8));
+        }
+        return ids;
+    },
+    /** Profile header resource (e.g. 0x0007): pointers at offsets 6–12 and ASCII name at offset 32. */
+    profileHeader: (data) => {
+        if (data.length < 32)
+            return null;
+        const activeFlag = data[2] | (data[3] << 8);
+        const bindingsId = data[6] | (data[7] << 8);
+        const settingsId = data[8] | (data[9] << 8);
+        const lightingListId = data[12] | (data[13] << 8);
+        const nameLen = data[30] | (data[31] << 8);
+        const end = Math.min(data.length, 32 + nameLen);
+        let name = "";
+        for (let i = 32; i < end; i += 1) {
+            const code = data[i];
+            if (code === 0)
+                break;
+            name += String.fromCharCode(code);
+        }
+        return { activeFlag, bindingsId, settingsId, lightingListId, name: name.trim() };
+    },
+    /** Hardware lighting layer list (magic `0x6c69`, u16 count, then `(u16 flags, u16 resourceId)` entries). */
+    lightingList: (data) => {
+        if (data.length < 4)
+            return [];
+        const magic = data[0] | (data[1] << 8);
+        if (magic !== CORSAIR_BRAGI_LIGHTING_LIST_MAGIC)
+            return [];
+        const count = data[2] | (data[3] << 8);
+        const entries = [];
+        for (let i = 0; i < count && 4 + (i + 1) * 4 <= data.length; i += 1) {
+            const off = 4 + i * 4;
+            entries.push({
+                flags: data[off] | (data[off + 1] << 8),
+                resourceId: data[off + 2] | (data[off + 3] << 8),
+            });
+        }
+        return entries;
+    },
+    /** Decodes a hardware lighting layer resource (`0x207e` Static BGR or `0xa402` Spectrum). */
+    lightingLayer: (data) => {
+        if (data.length < 8)
+            return null;
+        const magic = data[0] | (data[1] << 8);
+        if (magic === CORSAIR_BRAGI_LIGHTING_STATIC_MAGIC) {
+            if (data.length < 12)
+                return null;
+            const opacity = data[7];
+            const b = data[8];
+            const g = data[9];
+            const r = data[10];
+            const zoneCount = data[11];
+            const zones = [...data.subarray(12, Math.min(data.length, 12 + zoneCount))];
+            return { kind: "static", color: rgb24Hex((r << 16) | (g << 8) | b), opacity, zones };
+        }
+        if (magic === CORSAIR_BRAGI_LIGHTING_SPECTRUM_MAGIC) {
+            const speed = data[2];
+            const direction = data[3];
+            const zoneCount = data[7];
+            const zones = [...data.subarray(8, Math.min(data.length, 8 + zoneCount))];
+            return { kind: "spectrum", speed, direction, zones };
+        }
+        return null;
+    },
+    /** Profile settings resource (magic 0xd43d, count u16, then 6-byte `(u16 propId, u32 val)` entries). */
+    profileSettings: (data) => {
+        if (data.length < 4)
+            return null;
+        const magic = data[0] | (data[1] << 8);
+        if (magic !== CORSAIR_BRAGI_SETTINGS_MAGIC)
+            return null;
+        const count = data[2] | (data[3] << 8);
+        const props = new Map();
+        for (let i = 0; i < count && 4 + (i + 1) * 6 <= data.length; i += 1) {
+            const off = 4 + i * 6;
+            const id = data[off] | (data[off + 1] << 8);
+            const val = (data[off + 2] | (data[off + 3] << 8) | (data[off + 4] << 16) | (data[off + 5] << 24)) >>> 0;
+            props.set(id, val);
+        }
+        const dpiMask = props.get(CORSAIR_BRAGI_PROPERTY.dpiMask) ?? 0x1f;
+        const stages = [];
+        for (let slot = 0; slot < 5; slot += 1) {
+            if (!(dpiMask & (1 << slot)))
+                continue;
+            const x = props.get(0x23 + slot * 2);
+            const y = props.get(0x24 + slot * 2);
+            if (x === undefined || x === 0)
+                continue;
+            const colorVal = props.get(0x2f + slot) ?? 0xffffff;
+            stages.push({ slot, x, y: y && y > 0 ? y : x, color: rgb24Hex(colorVal) });
+        }
+        const sniperX = props.get(0x2d);
+        const sniperY = props.get(0x2e);
+        const sniper = sniperX && sniperX > 0
+            ? { slot: 5, x: sniperX, y: sniperY && sniperY > 0 ? sniperY : sniperX, color: rgb24Hex(props.get(0x34) ?? 0xffff00) }
+            : null;
+        const indicatorVal = props.get(CORSAIR_BRAGI_PROFILE_INDICATOR_COLOR_SETTING);
+        const profileIndicatorColor = indicatorVal === undefined ? null : rgb24Hex(indicatorVal);
+        return { dpiMask, stages, sniper, profileIndicatorColor };
+    },
+    /** ckb-next's battery enum: 1 charging, 2 discharging, 3 charged. */
+    batteryState: (value) => value === 1 ? "Charging" : value === 2 ? "Discharging" : value === 3 ? "Full" : "Unknown",
+    /** Connected receiver slots, ascending. Bit 0 is never a paired device. */
+    slots: (value) => {
+        const slots = [];
+        for (let slot = 1; slot <= CORSAIR_BRAGI_MAX_SLOT; slot += 1) {
+            if (value & (1 << slot))
+                slots.push(slot);
+        }
+        return slots;
+    },
+};
+function rgb24Hex(value) {
+    return `#${(value & 0xffffff).toString(16).padStart(6, "0")}`;
+}
+function parseRgbHex(color) {
+    const match = /^#?([0-9a-f]{6})$/i.exec(color.trim());
+    if (!match)
+        throw new Error(`Corsair Bragi colour must be #rrggbb, got "${color}".`);
+    const value = Number.parseInt(match[1], 16);
+    return [(value >> 16) & 0xff, (value >> 8) & 0xff, value & 0xff];
+}
+//# sourceMappingURL=bragi.js.map

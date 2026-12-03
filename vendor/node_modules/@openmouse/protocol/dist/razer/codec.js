@@ -1,0 +1,857 @@
+/**
+ * Razer control protocol: 90-byte feature reports exchanged on report ID 0.
+ *
+ * Razer does not declare this report in its HID descriptor, so the collection
+ * carries no feature report of its own; the exchange still succeeds because
+ * WebHID does not validate report IDs against the descriptor. The control
+ * interface is the one whose only collection is Generic Desktop Mouse.
+ */
+export const RAZER_REPORT_ID = 0;
+export const RAZER_PACKET_LENGTH = 90;
+/**
+ * Razer's three transaction ids.
+ *
+ * Named by value on purpose. They carry no meaning beyond "which firmware
+ * generation answers to this", they do not order neatly by device age, and
+ * every name that tried to describe them has been wrong: `_LEGACY` for `0x3f`
+ * read as "the oldest one" when `0xff` is older, and `_DEFAULT` for `0xff`
+ * read as "use this when unsure" when there is no safe default at all. A
+ * mismatch is silent — the mouse simply never replies — so every product must
+ * state its own id and none may be inferred from a family name.
+ *
+ * The same three values are what OpenRazer's driver selects between, and what
+ * the reference notes type as `"ff" | "3f" | "1f"`.
+ */
+export const RAZER_TRANSACTION_ID_FF = 0xff;
+export const RAZER_TRANSACTION_ID_3F = 0x3f;
+export const RAZER_TRANSACTION_ID_1F = 0x1f;
+/**
+ * Default for `encodeRazerRequest`. Verified against Viper V3 Pro firmware 1.12
+ * on both transports; the per-product table overrides it for everything else.
+ */
+export const RAZER_TRANSACTION_ID = RAZER_TRANSACTION_ID_1F;
+/**
+ * The button-mapping write (class `0x02`) is the one command on this mouse
+ * that rejects `RAZER_TRANSACTION_ID` silently: status `0x02` (ok), the
+ * read-back even changes, but the physical button keeps its old function.
+ * Confirmed on hardware by writing a plain mouse-button action, pressing the
+ * button, and finding it unchanged with `0x1f` and correct with any other id
+ * (`0x02` and `0x10` both round-tripped and worked physically). Every other
+ * write on this mouse uses `0x1f` without issue, so this is specific to class
+ * `0x02` rather than a general transport quirk.
+ */
+export const RAZER_BUTTON_TRANSACTION_ID = 0x10;
+const ARGS_OFFSET = 8;
+const CHECKSUM_INDEX = 88;
+const CHECKSUM_FIRST = 2;
+const CHECKSUM_LAST = 88;
+const STAGE_OFFSET = 3;
+const STAGE_LENGTH = 7;
+const BATTERY_SCALE = 255;
+export const RAZER_STATUS = {
+    busy: 0x01,
+    ok: 0x02,
+    failure: 0x03,
+    timeout: 0x04,
+    unsupported: 0x05,
+};
+/**
+ * Razer selects a value store per command. Firmware 1.12 reports the same DPI
+ * from either store, and writes were confirmed against this one, so reads and
+ * writes both use it rather than risking a stale read from the other. The V2
+ * generation (DeathAdder V2 and its siblings) reads and writes through
+ * NOSTORE (`0x00`) instead, which OpenRazer's driver selects per device.
+ */
+export const RAZER_STORAGE = 0x01;
+/**
+ * Led ids in openrazer's extended-matrix family (`razercommon.h`). `all` is
+ * `ZERO_LED`: one write drives every zone the mouse has.
+ */
+export const RAZER_LED = {
+    all: 0x00,
+    scrollWheel: 0x01,
+    logo: 0x04,
+};
+/** The underglow's led id on the single-zone Cobra and Viper Mini. */
+const RAZER_LED_LOGO = RAZER_LED.logo;
+/** Read-only commands confirmed against Viper V3 Pro firmware 1.12. */
+export const RAZER_READ = {
+    firmware: { commandClass: 0x00, commandId: 0x81, dataSize: 0x02 },
+    serial: { commandClass: 0x00, commandId: 0x82, dataSize: 0x16 },
+    battery: { commandClass: 0x07, commandId: 0x80, dataSize: 0x02 },
+    charging: { commandClass: 0x07, commandId: 0x84, dataSize: 0x02 },
+    sleepTimeout: { commandClass: 0x07, commandId: 0x83, dataSize: 0x02 },
+    lowPowerThreshold: { commandClass: 0x07, commandId: 0x81, dataSize: 0x02 },
+    dpi: { commandClass: 0x04, commandId: 0x85, dataSize: 0x07, args: [RAZER_STORAGE] },
+    dpiStages: { commandClass: 0x04, commandId: 0x86, dataSize: 0x26, args: [0x00] },
+    pollingRate: { commandClass: 0x00, commandId: 0x85, dataSize: 0x01 },
+    pollingRateExtended: { commandClass: 0x00, commandId: 0xc0, dataSize: 0x02, args: [0x00] },
+    liftOff: { commandClass: 0x0b, commandId: 0x85, dataSize: 0x05 },
+    /**
+     * One control's button mapping. `args` is `[0x01, controlIndex, layer]`.
+     * `controlIndex` reliably selects the right control — confirmed by reading
+     * several controls back to back and always getting that control's own data.
+     * `layer` is not honored the same way: requesting Hypershift (`0x01`) for a
+     * control whose Standard mapping was just read back returned the Standard
+     * value again. Only Standard-layer reads are trusted.
+     */
+    buttonMapping: { commandClass: 0x02, commandId: 0x8c, dataSize: 0x0a },
+};
+/**
+ * Write commands confirmed against Viper V3 Pro firmware 1.12.
+ *
+ * Razer pairs each read with a write that clears the high bit of the command
+ * id. The DPI stage table write (`0x04`/`0x06`) mirrors the read's fixed
+ * 38-byte payload (`0x26`) byte for byte, exactly as OpenRazer's kernel
+ * driver sends it — a wrong length there is the one realistic way to corrupt
+ * stored settings, so the length is pinned to the read-back rather than
+ * computed from the stage count.
+ */
+export const RAZER_WRITE = {
+    dpi: { commandClass: 0x04, commandId: 0x05, dataSize: 0x07 },
+    dpiStages: { commandClass: 0x04, commandId: 0x06, dataSize: 0x26 },
+    pollingRate: { commandClass: 0x00, commandId: 0x05, dataSize: 0x01 },
+    pollingRateExtended: { commandClass: 0x00, commandId: 0x40, dataSize: 0x02 },
+    liftOff: { commandClass: 0x0b, commandId: 0x05, dataSize: 0x0a },
+    sensorSetting: { commandClass: 0x0b, commandId: 0x0b, dataSize: 0x04 },
+    sleepTimeout: { commandClass: 0x07, commandId: 0x03, dataSize: 0x02 },
+    lowPowerThreshold: { commandClass: 0x07, commandId: 0x01, dataSize: 0x02 },
+    /**
+     * Silently rejects `RAZER_TRANSACTION_ID` — see `RAZER_BUTTON_TRANSACTION_ID`.
+     * `razerSetButtonMappingCommand` and `razerSetToggleControlCommand` are the
+     * only places that should build this.
+     *
+     * **Stored in device memory, not volatile.** Confirmed on a Viper V3 Pro
+     * (`0x00c1`): Mouse Button 4 was disabled, the host application closed, the
+     * mouse powered off at its switch for 10 seconds and powered back on. The
+     * button was still dead on reconnect and the read reported Disabled, with
+     * Synapse never running. So a caller does not need to re-apply mappings
+     * after a power cycle, and a user's change survives independently of any
+     * host software.
+     *
+     * The leading argument byte is always `0x01` here. On this device `0x01` is
+     * also `RAZER_STORAGE`, the persistent store DPI writes through, which makes
+     * a storage selector the obvious reading — but that byte has never been
+     * varied on this command, so it is recorded as an unknown rather than
+     * assigned that meaning.
+     */
+    buttonMapping: {
+        commandClass: 0x02,
+        commandId: 0x0c,
+        dataSize: 0x0a,
+        transactionId: RAZER_BUTTON_TRANSACTION_ID,
+    },
+};
+export function razerSetDpiCommand(x, y, storageByte = RAZER_STORAGE) {
+    return {
+        ...RAZER_WRITE.dpi,
+        args: [storageByte, (x >> 8) & 0xff, x & 0xff, (y >> 8) & 0xff, y & 0xff, 0x00, 0x00],
+    };
+}
+/**
+ * The DPI read, parameterized by the store byte. The V3 family reads the
+ * storage byte (`0x01`), but the V2 generation reads the no-store byte (`0x00`)
+ * — OpenRazer's driver calls `get_dpi_xy(NOSTORE)` for them — so the shared
+ * `RAZER_READ.dpi` cannot be used verbatim.
+ */
+export function razerReadDpiCommand(storageByte = RAZER_STORAGE) {
+    return { ...RAZER_READ.dpi, args: [storageByte] };
+}
+/** The stored stage-table read, parameterized like `razerReadDpiCommand`. */
+export function razerReadDpiStagesCommand(storageByte = RAZER_STORAGE) {
+    return { ...RAZER_READ.dpiStages, args: [storageByte] };
+}
+/** The fixed number of stage slots a Razer stage table carries. */
+export const RAZER_MAX_DPI_STAGES = 5;
+/**
+ * Rewrites the whole stored DPI stage table (`0x04`/`0x06`), mirroring the
+ * matching read's fixed `0x26` payload: `[storage, active, count, stage
+ * records...]` where each record is `[index, xHi, xLo, yHi, yLo, 0, 0]`, with
+ * unused slots left zero and the count byte telling the firmware to ignore
+ * them. `active` is one-based, matching how the mouse numbers its stages in
+ * both the DPI-stages read and `razerSetDpiCommand`.
+ */
+export function razerSetDpiStagesCommand(active, stages, storageByte = RAZER_STORAGE) {
+    if (stages.length < 1 || stages.length > RAZER_MAX_DPI_STAGES) {
+        throw new RazerProtocolError(`A Razer mouse holds between 1 and ${RAZER_MAX_DPI_STAGES} DPI stages.`);
+    }
+    if (!Number.isInteger(active) || active < 1 || active > stages.length) {
+        throw new RazerProtocolError(`Active DPI stage must be between 1 and ${stages.length}.`);
+    }
+    for (const stage of stages) {
+        for (const axis of [stage.x, stage.y]) {
+            if (!Number.isInteger(axis) || axis < 0 || axis > 0xffff) {
+                throw new RazerProtocolError("DPI stage values must be whole numbers between 0 and 65535.");
+            }
+        }
+    }
+    const args = new Array(RAZER_READ.dpiStages.dataSize).fill(0);
+    args[0] = storageByte;
+    args[1] = active;
+    args[2] = stages.length;
+    stages.forEach((stage, index) => {
+        const offset = STAGE_OFFSET + index * STAGE_LENGTH;
+        args[offset] = index;
+        args[offset + 1] = (stage.x >> 8) & 0xff;
+        args[offset + 2] = stage.x & 0xff;
+        args[offset + 3] = (stage.y >> 8) & 0xff;
+        args[offset + 4] = stage.y & 0xff;
+    });
+    return { ...RAZER_WRITE.dpiStages, args };
+}
+/** Seconds, big-endian, in the same encoding the matching read returns. */
+export function razerSetSleepTimeoutCommand(seconds) {
+    return { ...RAZER_WRITE.sleepTimeout, args: [(seconds >> 8) & 0xff, seconds & 0xff] };
+}
+/**
+ * The payload mirrors the matching read byte for byte: the level on the 0–255
+ * scale first, then a trailing zero. Confirmed on hardware by writing 85% and
+ * finding `d9 00` still held after a reload.
+ */
+export function razerSetLowPowerThresholdCommand(percent) {
+    return { ...RAZER_WRITE.lowPowerThreshold, args: [encodeBatteryLevel(percent), 0x00] };
+}
+function pollingDivisor(ceiling, pollingRateHz) {
+    const divisor = ceiling / pollingRateHz;
+    if (!Number.isInteger(divisor) || divisor < 1 || divisor > 0xff) {
+        throw new RazerProtocolError(`${pollingRateHz} Hz is not a rate this mouse can encode.`);
+    }
+    return divisor;
+}
+export function razerSetLegacyPollingCommand(pollingRateHz) {
+    return { ...RAZER_WRITE.pollingRate, args: [pollingDivisor(1000, pollingRateHz)] };
+}
+/** The receiver takes the same leading argument its read echoes back. */
+export function razerSetExtendedPollingCommand(pollingRateHz) {
+    return { ...RAZER_WRITE.pollingRateExtended, args: [0x00, pollingDivisor(8000, pollingRateHz)] };
+}
+/** Effect ids from openrazer's `razer_chroma_extended_matrix_effect_*` family. */
+export const RAZER_EFFECT = {
+    off: 0x00,
+    static: 0x01,
+    spectrum: 0x03,
+    wave: 0x04,
+    reactive: 0x05,
+    "breathing-random": 0x02,
+    "breathing-single": 0x02,
+    "breathing-dual": 0x02,
+};
+/** Synapse's reactive speed scale: 1 is fast, 4 is slow. */
+export const RAZER_EFFECT_SPEED = { 1: 1, 2: 2, 3: 3, 4: 4 };
+export function parseRazerColor(hex) {
+    const match = /^#?([0-9a-f]{6})$/i.exec(hex.trim());
+    if (!match)
+        throw new RazerProtocolError(`${hex} is not a "#rrggbb" colour.`);
+    const value = Number.parseInt(match[1], 16);
+    return [(value >> 16) & 0xff, (value >> 8) & 0xff, value & 0xff];
+}
+/**
+ * Extended effect command for the extended-matrix family (`0x0f` / `0x02`),
+ * matching openrazer's `razer_chroma_extended_matrix_effect_*` functions,
+ * which it dispatches through with `VARSTORE` and a led id. Single-zone mice
+ * (Viper Mini, Cobra) take the default logo led; multi-zone ones (Basilisk V3)
+ * name the zone through `options.led`.
+ *
+ * All effects share the `[VARSTORE, led, effect]` header. Breathing variants
+ * differ only in the colour count byte and payload length, reactive adds a
+ * speed level between the header and its single colour, and wave carries a
+ * direction and openrazer's fixed speed byte.
+ */
+export function razerSetExtendedEffectCommand(effect, options = {}) {
+    const args = [RAZER_STORAGE, options.led ?? RAZER_LED_LOGO, RAZER_EFFECT[effect]];
+    switch (effect) {
+        case "off":
+        case "spectrum":
+        case "breathing-random":
+            args.push(0x00, 0x00, 0x00);
+            break;
+        case "wave":
+            // openrazer: arguments[3] = direction, [4] = 0x28 "speed, lower is
+            // faster", declared size 6.
+            args.push(WAVE_DIRECTION, WAVE_SPEED, 0x00);
+            break;
+        case "static":
+            if (!options.color)
+                throw new RazerProtocolError(`${effect} needs a colour.`);
+            args.push(0x00, 0x00, 0x01, ...parseRazerColor(options.color));
+            break;
+        case "reactive":
+            if (!options.color)
+                throw new RazerProtocolError(`${effect} needs a colour.`);
+            if (!options.speed)
+                throw new RazerProtocolError("Reactive needs a speed.");
+            args.push(0x00, RAZER_EFFECT_SPEED[options.speed], 0x01, ...parseRazerColor(options.color));
+            break;
+        case "breathing-single":
+            if (!options.color)
+                throw new RazerProtocolError("Breathing single needs a colour.");
+            args.push(0x01, 0x00, 0x01, ...parseRazerColor(options.color));
+            break;
+        case "breathing-dual":
+            if (!options.color || !options.color2)
+                throw new RazerProtocolError("Breathing dual needs two colours.");
+            args.push(0x02, 0x00, 0x02, ...parseRazerColor(options.color), ...parseRazerColor(options.color2));
+            break;
+    }
+    return {
+        commandClass: 0x0f,
+        commandId: 0x02,
+        dataSize: args.length,
+        args,
+    };
+}
+/** Effect ids from openrazer's `MATRIX_EFFECT_*` (razercommon.h). */
+export const RAZER_STANDARD_EFFECT = {
+    off: 0x00,
+    wave: 0x01,
+    reactive: 0x02,
+    breathing: 0x03,
+    spectrum: 0x04,
+    static: 0x06,
+};
+/** Breathing's first argument: how many colours follow, or random. */
+const BREATHING_SINGLE = 0x01;
+const BREATHING_DUAL = 0x02;
+const BREATHING_RANDOM = 0x03;
+// ponytail: one fixed wave direction (openrazer takes 1 or 2); add a direction
+// option when the lighting card grows a control for it.
+const WAVE_DIRECTION = 0x01;
+/** The extended wave's speed byte; openrazer always sends this value. */
+const WAVE_SPEED = 0x28;
+/** The backlight's led id in openrazer's standard family (`BACKLIGHT_LED`). */
+const RAZER_LED_BACKLIGHT = 0x05;
+/** Brightness travels on a 0-255 scale; the panel works in whole percent. */
+const BRIGHTNESS_SCALE = 255;
+/**
+ * Effect write (`0x03`/`0x0a`) matching openrazer's
+ * `razer_chroma_standard_matrix_effect_*` byte for byte, declared data sizes
+ * included: the effect id, then that effect's own fields. Breathing always
+ * declares eight bytes, whatever its colour count, and reactive puts its speed
+ * before the colour.
+ */
+export function razerSetStandardEffectCommand(effect, options = {}) {
+    const command = (dataSize, args) => ({
+        commandClass: 0x03,
+        commandId: 0x0a,
+        dataSize,
+        args,
+    });
+    const color = (value, message) => {
+        if (!value)
+            throw new RazerProtocolError(message);
+        return parseRazerColor(value);
+    };
+    switch (effect) {
+        case "off":
+            return command(0x01, [RAZER_STANDARD_EFFECT.off]);
+        case "spectrum":
+            return command(0x01, [RAZER_STANDARD_EFFECT.spectrum]);
+        case "wave":
+            return command(0x02, [RAZER_STANDARD_EFFECT.wave, WAVE_DIRECTION]);
+        case "static":
+            return command(0x04, [RAZER_STANDARD_EFFECT.static, ...color(options.color, "static needs a colour.")]);
+        case "reactive":
+            if (!options.speed)
+                throw new RazerProtocolError("Reactive needs a speed.");
+            return command(0x05, [
+                RAZER_STANDARD_EFFECT.reactive,
+                RAZER_EFFECT_SPEED[options.speed],
+                ...color(options.color, "reactive needs a colour."),
+            ]);
+        case "breathing-random":
+            return command(0x08, [RAZER_STANDARD_EFFECT.breathing, BREATHING_RANDOM]);
+        case "breathing-single":
+            return command(0x08, [
+                RAZER_STANDARD_EFFECT.breathing,
+                BREATHING_SINGLE,
+                ...color(options.color, "Breathing single needs a colour."),
+            ]);
+        case "breathing-dual":
+            return command(0x08, [
+                RAZER_STANDARD_EFFECT.breathing,
+                BREATHING_DUAL,
+                ...color(options.color, "Breathing dual needs two colours."),
+                ...color(options.color2, "Breathing dual needs two colours."),
+            ]);
+    }
+}
+/** Activate the volatile frame after writing single-row RGB cells. */
+export function razerSetStandardCustomEffectCommand() {
+    // OpenRazer's standard custom effect selects the volatile frame (NOSTORE).
+    return { commandClass: 0x03, commandId: 0x0a, dataSize: 0x02, args: [0x05, 0x00] };
+}
+/**
+ * Diamondback Chroma / Mamba TE single-row frame (`0x03`/`0x0c`), matching
+ * OpenRazer's razer_chroma_misc_one_row_set_custom_frame. Columns are inclusive
+ * and zero-based. The fixed 0x32 header is a firmware convention, not the
+ * argument capacity: the 80-byte argument area holds 26 RGB cells after the
+ * two column bytes. OpenRGB sends all 21 Diamondback cells in one report.
+ */
+export function razerSetOneRowCustomFrameCommand(startColumn, colors) {
+    if (!Number.isInteger(startColumn) || startColumn < 0 || startColumn > 255) {
+        throw new RazerProtocolError("The start column must be a whole byte from 0 to 255.");
+    }
+    if (colors.length < 1 || colors.length > 26 || startColumn + colors.length - 1 > 255) {
+        throw new RazerProtocolError("A single-row frame needs 1 to 26 colours within columns 0 to 255.");
+    }
+    return {
+        commandClass: 0x03,
+        commandId: 0x0c,
+        dataSize: 0x32,
+        args: [startColumn, startColumn + colors.length - 1, ...colors.flatMap((color) => parseRazerColor(color))],
+    };
+}
+/** Backlight brightness read (`0x03`/`0x83`); the level answers in the third byte. */
+export const RAZER_BACKLIGHT_BRIGHTNESS_READ = {
+    commandClass: 0x03,
+    commandId: 0x83,
+    dataSize: 0x03,
+    args: [RAZER_STORAGE, RAZER_LED_BACKLIGHT],
+};
+/** Backlight brightness write (`0x03`/`0x03`), in the same layout the read answers. */
+export function razerSetBacklightBrightnessCommand(percent) {
+    if (!Number.isInteger(percent) || percent < 0 || percent > 100) {
+        throw new RazerProtocolError("Brightness must be a whole percentage from 0 to 100.");
+    }
+    return {
+        commandClass: 0x03,
+        commandId: 0x03,
+        dataSize: 0x03,
+        args: [RAZER_STORAGE, RAZER_LED_BACKLIGHT, Math.round((percent * BRIGHTNESS_SCALE) / 100)],
+    };
+}
+/**
+ * Whole percent; every whole percent survives the 0-255 round trip unchanged.
+ * Both brightness families answer the level in the third byte.
+ */
+export function decodeBacklightBrightness(args) {
+    return Math.round((args[2] * 100) / BRIGHTNESS_SCALE);
+}
+/**
+ * Extended-matrix brightness read (`0x0f`/`0x84`) for one led, from openrazer's
+ * `razer_chroma_extended_matrix_get_brightness`; the level answers in the
+ * third byte like the backlight pair above.
+ */
+export function razerReadExtendedBrightnessCommand(led) {
+    return { commandClass: 0x0f, commandId: 0x84, dataSize: 0x03, args: [RAZER_STORAGE, led] };
+}
+/** Extended-matrix brightness write (`0x0f`/`0x04`), same layout as the read. */
+export function razerSetExtendedBrightnessCommand(led, percent) {
+    if (!Number.isInteger(percent) || percent < 0 || percent > 100) {
+        throw new RazerProtocolError("Brightness must be a whole percentage from 0 to 100.");
+    }
+    return {
+        commandClass: 0x0f,
+        commandId: 0x04,
+        dataSize: 0x03,
+        args: [RAZER_STORAGE, led, Math.round((percent * BRIGHTNESS_SCALE) / 100)],
+    };
+}
+export class RazerProtocolError extends Error {
+    status;
+    /**
+     * The reply belonged to an earlier exchange, so re-reading may still find the
+     * right one. Distinct from a failure status, which the mouse meant for us.
+     */
+    stale;
+    constructor(message, status = null, stale = false) {
+        super(message);
+        this.name = "RazerProtocolError";
+        this.status = status;
+        this.stale = stale;
+    }
+}
+/**
+ * Razer pairs each read with a write that clears the high bit of the command
+ * id, so the bit is what separates a question from an instruction. Repeating a
+ * question costs nothing; repeating an instruction is what the reference means
+ * by "do not automatically retry writes".
+ */
+export function isRazerGetter(command) {
+    return (command.commandId & 0x80) !== 0;
+}
+export function razerChecksum(packet) {
+    let checksum = 0;
+    for (let index = CHECKSUM_FIRST; index < CHECKSUM_LAST; index += 1)
+        checksum ^= packet[index];
+    return checksum;
+}
+export function encodeRazerRequest(command, transactionId = RAZER_TRANSACTION_ID) {
+    const packet = new Uint8Array(RAZER_PACKET_LENGTH);
+    packet[1] = transactionId;
+    packet[5] = command.dataSize;
+    packet[6] = command.commandClass;
+    packet[7] = command.commandId;
+    packet.set(command.args ?? [], ARGS_OFFSET);
+    packet[CHECKSUM_INDEX] = razerChecksum(packet);
+    return packet;
+}
+function describe(command, problem) {
+    const hex = (value) => `0x${value.toString(16).padStart(2, "0")}`;
+    return `Class ${hex(command.commandClass)} command ${hex(command.commandId)} ${problem}.`;
+}
+/** Returns the reply arguments, or throws with the reported status. */
+export function decodeRazerResponse(packet, command) {
+    if (packet.length !== RAZER_PACKET_LENGTH) {
+        throw new RazerProtocolError(describe(command, `returned ${packet.length} bytes instead of ${RAZER_PACKET_LENGTH}`));
+    }
+    if (packet[CHECKSUM_INDEX] !== razerChecksum(packet)) {
+        throw new RazerProtocolError(describe(command, "returned a reply with a bad checksum"));
+    }
+    const status = packet[0];
+    if (status === RAZER_STATUS.unsupported) {
+        throw new RazerProtocolError(describe(command, "is not supported by this mouse"), status);
+    }
+    if (status !== RAZER_STATUS.ok) {
+        throw new RazerProtocolError(describe(command, `returned status ${`0x${status.toString(16).padStart(2, "0")}`}`), status);
+    }
+    if (packet[6] !== command.commandClass || packet[7] !== command.commandId) {
+        throw new RazerProtocolError(describe(command, "was answered by a different command"), status, true);
+    }
+    const length = Math.min(packet[5], RAZER_PACKET_LENGTH - ARGS_OFFSET);
+    return packet.slice(ARGS_OFFSET, ARGS_OFFSET + length);
+}
+export function decodeFirmwareVersion(args) {
+    return `${args[0]}.${args[1]}`;
+}
+export function decodeSerial(args) {
+    let text = "";
+    for (const byte of args) {
+        if (byte === 0)
+            break;
+        text += String.fromCharCode(byte);
+    }
+    return text.trim();
+}
+export function decodeBatteryPercent(args) {
+    return Math.round((args[1] * 100) / BATTERY_SCALE);
+}
+/**
+ * The low-power threshold shares the battery level's 0–255 scale rather than
+ * being a percentage, so 0x4d is 30% and reading it as a percent is wrong by a
+ * factor of two and a half.
+ *
+ * It also sits in the *first* argument byte, where battery, charging and sleep
+ * all pad with a leading zero and answer in the second. The mouse replied
+ * `4d 00` where Synapse showed 30%, so the class is not consistent about this
+ * and the shared decoder cannot be reused.
+ */
+export function decodeLowPowerThreshold(args) {
+    return Math.round((args[0] * 100) / BATTERY_SCALE);
+}
+export function encodeBatteryLevel(percent) {
+    return Math.round((percent * BATTERY_SCALE) / 100);
+}
+export function decodeCharging(args) {
+    return args[1] === 1;
+}
+/**
+ * Idle sleep is a whole number of seconds, unlike battery and charging in the
+ * same class, which pad their one meaningful byte with a leading zero.
+ */
+export function decodeSleepTimeout(args) {
+    return (args[0] << 8) | args[1];
+}
+export function decodeDpi(args) {
+    return { x: (args[1] << 8) | args[2], y: (args[3] << 8) | args[4] };
+}
+export function decodeDpiStages(args) {
+    const count = args[2];
+    const stages = [];
+    for (let index = 0; index < count; index += 1) {
+        const offset = STAGE_OFFSET + index * STAGE_LENGTH;
+        if (offset + 4 >= args.length)
+            break;
+        stages.push({
+            x: (args[offset + 1] << 8) | args[offset + 2],
+            y: (args[offset + 3] << 8) | args[offset + 4],
+        });
+    }
+    return { active: args[1], stages };
+}
+/** Indexed by the byte the mouse reports, so the order is the encoding. */
+export const RAZER_TRACKING_DISTANCES = ["Low", "Medium", "High"];
+/** Synapse's own numbering. Landing must stay strictly below lift-off. */
+export const RAZER_LIFT_OFF_MIN = 2;
+export const RAZER_LIFT_OFF_MAX = 26;
+export const RAZER_LANDING_MIN = 1;
+export const RAZER_LANDING_MAX = 25;
+/**
+ * Second argument of every class 0x0b write the vendor software was observed
+ * making. It reads as a feature selector — smart tracking — and the mouse
+ * rejects the packet without it.
+ */
+const RAZER_SENSOR_SELECTOR = 0x04;
+/**
+ * Third argument of `0x0b`/`0x0b`, choosing which setting the fourth carries.
+ * Both were read off the vendor software's own traffic and confirmed on
+ * hardware.
+ */
+const RAZER_SENSOR_SETTING = {
+    trackingDistance: 0x01,
+    asymmetric: 0x04,
+};
+/**
+ * Both asymmetric levels are stored one below the number Synapse displays, so
+ * lift-off 26 is 0x19 and landing 25 is 0x18. Confirmed at 5/4, 16/11 and 26/25,
+ * with the middle reading predicted before it was measured.
+ *
+ * Byte[0] echoes whatever argument the request carried and byte[1] was zero in
+ * every capture, so neither is read here — arguments 0x00 through 0x07 all
+ * returned the same levels, which rules out a per-profile store.
+ */
+export function decodeLiftOff(args) {
+    return {
+        tracking: RAZER_TRACKING_DISTANCES[args[2]] ?? null,
+        liftOff: args[3] + 1,
+        landing: args[4] + 1,
+    };
+}
+/**
+ * The highest landing a given lift-off permits: lift-off 10 allows 9, and so on
+ * down to the floor of 1.
+ *
+ * Landing is bounded by lift-off rather than locked to it — the vendor software
+ * caps its own slider the same way, and 16/11 is a perfectly ordinary pair. The
+ * firmware stores an inverted pair without complaint, and one session left the
+ * mouse holding lift-off 2 with landing 26, which the vendor software cannot
+ * even express. Nothing downstream catches that, so the rule is enforced here.
+ */
+export function razerMaxLanding(liftOff) {
+    return Math.min(RAZER_LANDING_MAX, Math.max(RAZER_LANDING_MIN, liftOff - 1));
+}
+/**
+ * Selects the mouse's symmetric tracking distance, and by doing so switches it
+ * out of asymmetric mode.
+ *
+ * The mouse has no readable mode bit and no mode flag to set. It honours
+ * whichever of the two stores was written most recently, so writing a tracking
+ * level *is* the way to return to symmetric — confirmed by the asymmetric pair
+ * write being rejected immediately afterwards.
+ */
+export function razerSetTrackingDistanceCommand(distance) {
+    const level = RAZER_TRACKING_DISTANCES.indexOf(distance);
+    if (level < 0)
+        throw new RazerProtocolError(`${distance} is not a tracking distance this mouse offers.`);
+    return {
+        ...RAZER_WRITE.sensorSetting,
+        args: [0x00, RAZER_SENSOR_SELECTOR, RAZER_SENSOR_SETTING.trackingDistance, level],
+    };
+}
+/**
+ * Unlocks the asymmetric pair write, which the mouse rejects with status `0x03`
+ * in symmetric mode — and rejects while still moving what the read reports, so
+ * skipping this produces a driver that appears to work and never touches the
+ * sensor.
+ *
+ * There is no matching disable. Sending value `0x00` was accepted and changed
+ * nothing; the vendor software leaves asymmetric mode by writing a tracking
+ * level instead, which is what `razerSetTrackingDistanceCommand` does.
+ */
+export function razerEnableAsymmetricLiftOffCommand() {
+    return {
+        ...RAZER_WRITE.sensorSetting,
+        args: [0x00, RAZER_SENSOR_SELECTOR, RAZER_SENSOR_SETTING.asymmetric, 0x01],
+    };
+}
+/**
+ * Canonical asymmetric lift-off unlock: the same sensor-setting write as
+ * `razerEnableAsymmetricLiftOffCommand` with value `0x00`. The 1.14 sweep found
+ * both values arm the pair write, but only the `0x01` form is verified on
+ * 1.12, so this is the driver's fallback arm, never the shipped form.
+ */
+export function razerEnableAsymmetricLiftOffCanonicalCommand() {
+    return {
+        ...RAZER_WRITE.sensorSetting,
+        args: [0x00, RAZER_SENSOR_SELECTOR, RAZER_SENSOR_SETTING.asymmetric, 0x00],
+    };
+}
+/**
+ * Calibration-mode-on step, `0x0b`/`0x03` `00 04 01`. Not required on the
+ * swept firmware 1.14 units, where the unlock alone arms the pair write, so it
+ * is sent only as the last-resort arm in `setLiftOff` for a unit that refuses
+ * both unlock values. Carries the same sensor selector as the settings writes;
+ * the layout is read off the experiment notes rather than verified on
+ * hardware, which is why it comes last.
+ */
+export function razerEnableSensorCalibrationCommand() {
+    return {
+        commandClass: 0x0b,
+        commandId: 0x03,
+        dataSize: 0x03,
+        args: [0x00, RAZER_SENSOR_SELECTOR, 0x01],
+    };
+}
+/**
+ * Lift-off write, transcribed from the vendor software's own packet rather than
+ * inferred: `dataSize 0x0a`, then `00 04` before the pair. It does NOT mirror
+ * the read's layout, which is what three earlier guesses assumed — each was
+ * answered `0x03` while still disturbing the stored values.
+ *
+ * Must be preceded by `razerEnableAsymmetricLiftOffCommand`.
+ *
+ * Confirmed on hardware: status `0x02`, read-back exact, and the change is
+ * felt at the sensor, which a read-back alone cannot establish.
+ */
+export function razerSetLiftOffCommand(liftOff, landing) {
+    if (!Number.isInteger(liftOff) || liftOff < RAZER_LIFT_OFF_MIN || liftOff > RAZER_LIFT_OFF_MAX) {
+        throw new RazerProtocolError(`Lift-off must be a whole number between ${RAZER_LIFT_OFF_MIN} and ${RAZER_LIFT_OFF_MAX}.`);
+    }
+    if (!Number.isInteger(landing) || landing < RAZER_LANDING_MIN || landing > RAZER_LANDING_MAX) {
+        throw new RazerProtocolError(`Landing must be a whole number between ${RAZER_LANDING_MIN} and ${RAZER_LANDING_MAX}.`);
+    }
+    // The firmware stores an inverted pair without complaint — a write of
+    // landing 26 against lift-off 2 round-tripped and left the mouse in a state
+    // the vendor software cannot express. Nothing downstream will catch this.
+    if (landing >= liftOff) {
+        throw new RazerProtocolError(`Landing (${landing}) must be below lift-off (${liftOff}).`);
+    }
+    return {
+        ...RAZER_WRITE.liftOff,
+        args: [0x00, RAZER_SENSOR_SELECTOR, liftOff - 1, landing - 1, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
+    };
+}
+/**
+ * Legacy polling encodes the rate as a divisor of 1000, so it cannot express
+ * the HyperPolling rates. Wireless answers this command as unsupported.
+ */
+export function decodeLegacyPollingRate(args) {
+    if (!args[0])
+        throw new RazerProtocolError("The mouse reported an unknown polling rate.");
+    return Math.round(1000 / args[0]);
+}
+/**
+ * HyperPolling rates encode as a divisor of 8000. The first reply byte echoes
+ * the request argument, so the rate lives in the second. Wired answers this
+ * command as unsupported.
+ */
+export function decodeExtendedPollingRate(args) {
+    if (!args[1])
+        throw new RazerProtocolError("The mouse reported an unknown polling rate.");
+    return Math.round(8000 / args[1]);
+}
+export const RAZER_BUTTON_CONTROLS = ["leftClick", "rightClick", "mouse4", "mouse5"];
+const RAZER_BUTTON_CONTROL_INDEX = {
+    leftClick: 0x01,
+    rightClick: 0x02,
+    mouse4: 0x04,
+    mouse5: 0x05,
+};
+/** Every mapping the panel can offer: each control's own action, plus Disabled. */
+export const RAZER_BUTTON_MAPPINGS = ["Left Click", "Right Click", "Mouse Button 4", "Mouse Button 5", "Disabled"];
+// Each control's own label doubles as the mapping that plays its native
+// action, so the type carries that: "leftClick"'s label is also a valid
+// RazerButtonMapping, not just display text.
+export const RAZER_BUTTON_CONTROL_LABEL = {
+    leftClick: "Left Click",
+    rightClick: "Right Click",
+    mouse4: "Mouse Button 4",
+    mouse5: "Mouse Button 5",
+};
+const RAZER_MAPPING_CONTROL = Object.fromEntries(RAZER_BUTTON_CONTROLS.map((control) => [RAZER_BUTTON_CONTROL_LABEL[control], control]));
+/**
+ * Encodes a mapping into the write's trailing `[type, len, value]`.
+ * `type=0x01, len=0x01, value=<control index>` makes the target control
+ * perform *that* index's action — confirmed cross-control on hardware, not
+ * just identity: Mouse Button 4 written with Right Click's index physically
+ * right-clicked. `type=0x00` is Disabled.
+ */
+function razerEncodeButtonMapping(mapping) {
+    if (mapping === "Disabled")
+        return [0x00, 0x00, 0x00];
+    const control = RAZER_MAPPING_CONTROL[mapping];
+    if (!control)
+        throw new RazerProtocolError(`"${mapping}" is not a button mapping this driver can send.`);
+    return [0x01, 0x01, RAZER_BUTTON_CONTROL_INDEX[control]];
+}
+/**
+ * Decodes a button-mapping reply back to a label. Returns null for an
+ * encoding this driver does not recognise — a keyboard shortcut, a control
+ * outside the four shipped here, or anything else unmapped — so a caller can
+ * preserve it rather than misrepresent it as one of the known five.
+ */
+export function razerDecodeButtonMapping(args) {
+    const type = args[3];
+    const value = args[5];
+    if (type === 0x00)
+        return "Disabled";
+    if (type !== 0x01)
+        return null;
+    const control = RAZER_BUTTON_CONTROLS.find((candidate) => RAZER_BUTTON_CONTROL_INDEX[candidate] === value);
+    return control ? RAZER_BUTTON_CONTROL_LABEL[control] : null;
+}
+/** Only the Standard layer is trusted for reads — see `RAZER_READ.buttonMapping`. */
+export function razerReadButtonMappingCommand(control) {
+    return { ...RAZER_READ.buttonMapping, args: [0x01, RAZER_BUTTON_CONTROL_INDEX[control], 0x00] };
+}
+/**
+ * Left Click cannot be reassigned or disabled on the Standard layer — Synapse
+ * enforces the same restriction, presumably because it is the only reliable
+ * way to interact with Windows (and with Synapse itself) at all. Exported so
+ * the UI can disable the control outright instead of letting a user hit the
+ * error.
+ */
+export const RAZER_LOCKED_BUTTON_CONTROL = "leftClick";
+export function razerSetButtonMappingCommand(control, mapping) {
+    if (control === RAZER_LOCKED_BUTTON_CONTROL && mapping !== RAZER_BUTTON_CONTROL_LABEL[RAZER_LOCKED_BUTTON_CONTROL]) {
+        throw new RazerProtocolError(`${RAZER_BUTTON_CONTROL_LABEL[RAZER_LOCKED_BUTTON_CONTROL]} is fixed on the Standard layer and cannot be reassigned or disabled.`);
+    }
+    const [type, len, value] = razerEncodeButtonMapping(mapping);
+    return {
+        ...RAZER_WRITE.buttonMapping,
+        args: [0x01, RAZER_BUTTON_CONTROL_INDEX[control], 0x00, type, len, value, 0x00, 0x00, 0x00, 0x00],
+    };
+}
+export const RAZER_TOGGLE_CONTROLS = ["scrollUp", "scrollDown", "sensitivityButton"];
+export const RAZER_TOGGLE_CONTROL_INFO = {
+    scrollUp: { index: 0x09, label: "Scroll Up", enabledLabel: "Scroll Up", enabledArgs: [0x01, 0x01, 0x09] },
+    scrollDown: { index: 0x0a, label: "Scroll Down", enabledLabel: "Scroll Down", enabledArgs: [0x01, 0x01, 0x0a] },
+    sensitivityButton: {
+        index: 0x60,
+        label: "Sensitivity Button",
+        enabledLabel: "Cycle Up Sensitivity Stages",
+        enabledArgs: [0x06, 0x01, 0x06],
+    },
+};
+/** Only the Standard layer is trusted for reads — see `RAZER_READ.buttonMapping`. */
+export function razerReadToggleControlCommand(control) {
+    return { ...RAZER_READ.buttonMapping, args: [0x01, RAZER_TOGGLE_CONTROL_INFO[control].index, 0x00] };
+}
+/**
+ * Decodes a toggle control's reply to its own enabled label or "Disabled".
+ * Returns null for anything else — Hypershift data, a Synapse reassignment
+ * this driver has never captured, or noise — so a caller can preserve it
+ * rather than misrepresent it as one of the two known states.
+ */
+export function razerDecodeToggleControl(control, args) {
+    const type = args[3];
+    const len = args[4];
+    const value = args[5];
+    if (type === 0x00 && len === 0x00 && value === 0x00)
+        return "Disabled";
+    const info = RAZER_TOGGLE_CONTROL_INFO[control];
+    const [enabledType, enabledLen, enabledValue] = info.enabledArgs;
+    if (type === enabledType && len === enabledLen && value === enabledValue)
+        return info.enabledLabel;
+    return null;
+}
+export function razerSetToggleControlCommand(control, label) {
+    const info = RAZER_TOGGLE_CONTROL_INFO[control];
+    let type;
+    let len;
+    let value;
+    if (label === "Disabled") {
+        [type, len, value] = [0x00, 0x00, 0x00];
+    }
+    else if (label === info.enabledLabel) {
+        [type, len, value] = info.enabledArgs;
+    }
+    else {
+        throw new RazerProtocolError(`${info.label} only supports "${info.enabledLabel}" or "Disabled".`);
+    }
+    return {
+        ...RAZER_WRITE.buttonMapping,
+        args: [0x01, info.index, 0x00, type, len, value, 0x00, 0x00, 0x00, 0x00],
+    };
+}
+//# sourceMappingURL=codec.js.map
