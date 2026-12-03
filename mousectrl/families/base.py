@@ -201,6 +201,13 @@ class Driver(ABC):
         return cls.title
 
     @classmethod
+    def reachable(cls, fingerprint: Fingerprint) -> bool:
+        """Whether Mouse CTRL can talk to this mouse now: by default, read-write
+        access to the config node. A family that goes through a daemon says so."""
+        node = cls.config_node(fingerprint)
+        return node is not None and node.accessible()
+
+    @classmethod
     def access_target(cls, fingerprint: Fingerprint) -> str | None:
         """The udev grant a mouse not in supported_ids needs; a family's own
         ids are already granted their config interface."""

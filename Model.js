@@ -407,8 +407,8 @@ function finalStates(caps, rejectedGroups, testResults, hiddenGroups) {
 
 // --- libratbag ----------------------------------------------------------------
 
-// ratbagd's readings for a mouse it manages, as probe relays them; shown
-// read-only, its settings belong to Piper.
+// ratbagd's readings as probe relays them, for a mouse the ratbagd family
+// could not claim (the daemon was not answering when the list was built).
 function cleanRatbag(r) {
   if (!isObject(r)) return null
   var stages = []

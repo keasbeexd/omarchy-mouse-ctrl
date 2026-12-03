@@ -608,7 +608,7 @@ Panel {
                 }
               }
 
-              // ratbagd's own readings, read-only; settings belong to Piper.
+              // ratbagd's readings when its family could not claim the mouse.
               Column {
                 visible: root.genericView && backend.generic.ratbag !== null
                 width: parent.width

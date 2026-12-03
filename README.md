@@ -30,9 +30,9 @@ confirm what it reads, and only then lets you change anything.
   own mouse that reads back and restores.
 - **Several mice** — one profile per mouse however it is connected (cable or
   either receiver), and a switcher when more than one is plugged in.
-- **libratbag mice** (Logitech, SteelSeries, …) — their active profile, DPI
-  stages and polling rate from `ratbagd`, read-only, with an **Open Piper**
-  button for changes.
+- **libratbag mice** (Logitech, SteelSeries, …) — the active profile's DPI
+  stages, polling rate, angle snapping, debounce and button mappings through
+  `ratbagd`, each unlocked by a write test on your own mouse.
 - **Any other mouse** — connection, buttons, kernel-reported battery and a
   polling rate measured from its own reports, plus **Copy report** to start
   a driver for it.
@@ -47,7 +47,7 @@ confirm what it reads, and only then lets you change anything.
 |---|---|---|
 | **G-Wolves HSK Pro 4K** (and its siblings in the G-Wolves HTS family) | dongle `33e4:5807`, cable `33e4:5808` | Every setting read and written on hardware: battery, 7 DPI stages with LED colors, polling rate, lift-off, motion sync, angle snapping, sleep timer. Debounce is shown read-only. |
 | **Pulsar X2H mini** (Pulsar Nordic family) | cable `3554:f507`, 4K receiver `3554:f509`, 1K receiver `3554:f508` | Every setting read and written on hardware through the cable and the 4K receiver: battery, DPI stages and colors, polling up to 4K, lift-off, motion sync, angle snapping, ripple, turbo, sleep, debounce. Stages switch with the mouse's own button, not from the panel. The 1K receiver is identified but untested. |
-| **Mice libratbag supports** (Logitech, SteelSeries, …) | — | Read-only: the active profile's DPI stages and polling rate from `ratbagd`, with an **Open Piper** button for changes. |
+| **Mice libratbag supports** (Logitech, SteelSeries, …) | — | Through `ratbagd`: the active profile's DPI stages, polling rate, angle snapping, debounce and button mappings (to another button or a special function). Untested until the setup's write test passes on your mouse. Separate X/Y DPI, macros, key mappings and LEDs stay with Piper. |
 | **Any other mouse** | — | Read-only: connection, buttons, battery when the kernel reports one, and a polling rate measured from the mouse's own reports. **Copy report** gives a driver author what they need — see [adding support](docs/contributing-a-family.md). |
 
 Details and the hardware evidence behind every claim:
@@ -213,9 +213,10 @@ Panel.qml, Wizard.qml, …   the bar widget and panel: draw capabilities, no mou
 Backend.qml                one long-lived `mousectrl serve` per bar, JSON lines on stdio
 mousectrl/                 the Python package behind it
   fingerprint.py           identify mice from sysfs, before any access exists
-  families/                one driver per protocol family: gwolves_hts, pulsar_nordic
+  families/                one driver per source: gwolves_hts, pulsar_nordic, openmouse, ratbagd
   api.py                   requests, and the write gate
-  generic.py, ratbag.py    read-only views for every other mouse
+  ratbag.py                the ratbagd D-Bus client (busctl)
+  generic.py               the read-only view for every other mouse
 ```
 
 A driver declares *capabilities* — DPI stages, choices, toggles, durations,

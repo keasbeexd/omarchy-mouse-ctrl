@@ -70,7 +70,8 @@ mousectrl/ (Python, stdlib only)
   openmouse.py          Driver adapter: spawns the host, maps status ↔ capabilities,
                         serves the host's hid requests on the open hidraw descriptor
   families/             gwolves_hts, pulsar_nordic (removed in phase 6)
-  ratbag.py, generic.py unchanged
+  families/ratbagd.py   ratbagd as a family, read and write (owner decision 2026-12-03)
+  ratbag.py, generic.py the D-Bus client; the generic view unchanged
 host/ (Node, ESM, no dependencies)
   host.mjs              loads vendor/, builds WebHID-shaped devices from the
                         fingerprint the server sends, runs createSupportedClient,
@@ -231,3 +232,30 @@ the sleep timer shows only when a driver lists its choices, because
   button passed its write test (Backward -> Forward -> Backward), Back drew
   as `‹ Backward ›` and the rest stayed locked. The owner's profile and the
   installed plugin were restored afterwards.
+
+**ratbagd: writable (2026-12-03, owner's decision).** v4 kept ratbagd
+read-only because nothing here can test it on hardware; that is still true
+(no ratbagd installed, no libratbag mouse at hand), so the per-mouse write
+test is the safeguard, as for OpenMouse.
+
+- `families/ratbagd.py` claims a mouse ratbagd manages and OpenMouse does
+  not. It needs no udev grant: ratbagd opens the mouse itself, so the family
+  reports itself reachable when ratbagd lists the mouse
+  (`Driver.reachable`, new; other families keep the config-node check).
+- Mapped, for the active profile, all untested: DPI stages (values from
+  each resolution's own list; switching the active stage with SetActive;
+  read-only when any stage has separate X and Y), polling rate, angle
+  snapping, debounce, and per-button mappings to a logical button, one of
+  libratbag's special functions, or Disabled. The first button and any
+  button holding a key or macro mapping are read-only. LEDs, profiles,
+  macros and stage count are not mapped.
+- Writes follow ratbagd's own steps: set properties, `Commit()`, then wait
+  for the profile's `IsDirty` to clear, which libratbag does only when the
+  driver's write succeeded (`ratbag_device_commit`); still dirty after 10 s
+  is a failure. A profile already dirty (Piper with unsaved edits) is
+  refused, so our Commit never sends someone else's changes. A write that
+  fails part-way puts back what it set and commits that.
+- Read-back is ratbagd's copy, not a fresh read from the mouse.
+- Verified against libratbag master 1aec93b (doc/dbus.rst, ratbagd/*.c,
+  src/libratbag.c) and a fake daemon in tests/test_ratbagd.py; busctl's
+  argument syntax from its man page.

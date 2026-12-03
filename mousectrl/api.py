@@ -31,15 +31,13 @@ _MAX_PROFILE_CAPS = 64
 
 
 
-def access_node(fp: Fingerprint, family: type[Driver] | None):
-    """The one interface the udev rule grants for this mouse and Mouse CTRL
-    opens: a family's config interface, or for any other mouse its pointer
-    interface (read only for measuring). The others stay root-only."""
-    return family.config_node(fp) if family else fp.pointer_node
-
-
 def _reachable(fp: Fingerprint, family: type[Driver] | None) -> bool:
-    node = access_node(fp, family)
+    """Whether Mouse CTRL can talk to this mouse: through its family (the
+    config interface the udev rule grants, or a daemon), or for any other
+    mouse read access to its pointer interface, for measuring."""
+    if family is not None:
+        return family.reachable(fp)
+    node = fp.pointer_node
     return node is not None and node.accessible()
 
 
@@ -350,8 +348,9 @@ class Api:
     def probe(self, key: str) -> dict:
         """What any mouse shows without its protocol; needs no access.
 
-        A mouse no family driver claims is also looked up in ratbagd, read
-        only: its settings stay with Piper.
+        A mouse no family driver claims is also looked up in ratbagd. When
+        ratbagd manages it, the ratbagd family claims it first, so this is
+        reached only when that lookup failed.
         """
         fp = self._resolve(key)
         payload = {
