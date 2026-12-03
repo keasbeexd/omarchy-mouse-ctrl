@@ -168,7 +168,7 @@ gaps are visible. The `ui` hints decide what is hidden (`hideRippleControl`,
   was saved with (`profileCurrent` in `capabilities`); another driver starts
   locked and its writes are refused until the setup runs again.
 
-**Phase 2 (writes): HSK done, X2H to do.** With `--prefer-openmouse
+**Phase 2 (writes): done on both mice.** With `--prefer-openmouse
 test-write` on the HSK (2026-12-03), every writable setting passed and was
 restored: motion sync, angle snapping, lift-off (Low/High), sleep (30/60 s),
 polling rate (1000/2000 Hz) and DPI (400/450). A read through `gwolves_hts`
@@ -176,3 +176,18 @@ afterwards showed all seven stages and colors unchanged. The HSK's 30 s
 sleep timer means it must be moved during tests; OpenMouse's XVI driver
 reports a sleeping mouse as "did not answer command 0x81" where ours says
 the mouse is not linked (worth an upstream note).
+
+X2H mini on the 4K receiver (`3554:f509`, `PulsarHidClient` on the vendor
+interface, 2026-12-03): all eight writable settings passed and were
+restored: motion sync, angle snapping, ripple, performance mode, lift-off
+(Medium/High), debounce (3/4 ms), polling rate (1000/2000 Hz), DPI
+(400/450). A read through `pulsar_nordic` afterwards showed its four
+stages and colors unchanged. Differences from ours: one DPI value instead of
+the stage table, lift-off as labels, performance mode instead of turbo, and
+firmware "Mouse v2.18; Dongle v2.21" where ours reads 2.24 (open: which
+field each reads).
+
+Hardening from the X2H: the host now calls only the 14 setters the adapter
+maps (the Pulsar client also has raw flash and link-control setters), and
+the sleep timer shows only when a driver lists its choices, because
+`sleepTimeout` is in the driver's own unit (tens of seconds for Pulsar).

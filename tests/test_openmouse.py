@@ -71,6 +71,11 @@ class BuildTest(unittest.TestCase):
         self.assertNotIn("dpiStages", table)
         self.assertEqual(table["sleepSeconds"].cap.kind, "info")
 
+    def test_sleep_without_a_list_of_choices_is_left_out(self):
+        # Pulsar's driver keeps sleepTimeout in tens of seconds and lists no choices.
+        table = build(dict(HSK_STATUS, sleepTimeout=3), HSK_METHODS, {"dpi": HSK_OPTIONS["dpi"]})
+        self.assertNotIn("sleepSeconds", table)
+
     def test_long_even_option_lists_become_a_duration(self):
         options = dict(HSK_OPTIONS, sleep=list(range(30, 601, 30)))
         cap = build(HSK_STATUS, HSK_METHODS, options)["sleepSeconds"].cap
@@ -184,6 +189,10 @@ class RealHostTest(unittest.TestCase):
             self.assertEqual(reply["match"]["driver"], "GWolvesXviHidClient")
             with self.assertRaisesRegex(ProtocolFailure, "no session"):
                 host.request("describe", 5, session=99)
+            opened = host.request("open", 15, nodes=nodes, node="hidraw6")
+            with self.assertRaisesRegex(ProtocolFailure, "no method setButtonMapping"):
+                host.request("call", 5, session=opened["session"], method="setButtonMapping",
+                             args=["Left", "Disable"])
         finally:
             host.stop()
 

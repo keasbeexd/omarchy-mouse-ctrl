@@ -404,9 +404,13 @@ def _build(status: dict, methods: set[str], options: dict) -> list[_Entry]:
             lambda drv, old, new, m=setter: drv.call(m, new),
         ))
 
-    if _number(status.get("sleepTimeout")) and not ui.get("hideSleepCard"):
+    # sleepTimeout's unit is the driver's own (seconds for G-Wolves, tens of
+    # seconds for Pulsar), so it is shown only when the driver lists its
+    # choices, which are then taken to be seconds.
+    sleep_values = _ints(options.get("sleep"))
+    if _number(status.get("sleepTimeout")) and sleep_values and not ui.get("hideSleepCard"):
         out.append(_numeric("sleepSeconds", "Sleep after", "sleepTimeout", "setSleepTimeout",
-                            _ints(options.get("sleep")), "s", "power", can))
+                            sleep_values, "s", "power", can))
 
     if _number(status.get("debounceMs")):
         values = _ints(options.get("debounce"))

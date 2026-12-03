@@ -26,7 +26,14 @@ import { parseDescriptor, allCollections, reportBytes } from "./descriptor.mjs";
 const MAX_LINE = 1 << 20;
 const MAX_NODES = 16;
 const MAX_ARGS = 4;
-const METHOD_RE = /^(set|get)[A-Z][A-Za-z0-9]{0,47}$/;
+// The setters the server maps to capabilities (mousectrl/families/openmouse.py).
+// Anything else a driver exposes (raw flash writes, link control, lighting,
+// macros) is not reachable from here.
+const SETTERS = new Set([
+  "setDpi", "setDpiStageValue", "setDpiStageColor", "setDpiStageCount", "setActiveDpiStage",
+  "setPollingRate", "setLiftOffDistance", "setMotionSync", "setAngleSnapping",
+  "setRippleControl", "setTurboMode", "setPerformanceMode", "setSleepTimeout", "setDebounceTime",
+]);
 const NODE_RE = /^hidraw[0-9]{1,4}$/;
 
 globalThis.window = globalThis;
@@ -155,7 +162,7 @@ function methodsOf(client) {
   const names = new Set();
   for (let proto = Object.getPrototypeOf(client); proto && proto !== Object.prototype; proto = Object.getPrototypeOf(proto)) {
     for (const name of Object.getOwnPropertyNames(proto)) {
-      if (METHOD_RE.test(name) && typeof client[name] === "function") names.add(name);
+      if (SETTERS.has(name) && typeof client[name] === "function") names.add(name);
     }
   }
   return [...names].sort();
@@ -212,7 +219,7 @@ const handlers = {
   },
   async call({ session: id, method, args }) {
     const { client } = session(id);
-    if (typeof method !== "string" || !METHOD_RE.test(method) || typeof client[method] !== "function") {
+    if (typeof method !== "string" || !SETTERS.has(method) || typeof client[method] !== "function") {
       throw new Error(`no method ${String(method).slice(0, 48)}`);
     }
     if (!Array.isArray(args) || args.length > MAX_ARGS) throw new Error("bad arguments");
