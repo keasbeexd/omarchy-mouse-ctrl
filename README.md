@@ -221,7 +221,7 @@ mousectrl/                 the Python package behind it
 A driver declares *capabilities* — DPI stages, choices, toggles, durations,
 facts — and the panel draws whatever it is given, so a new mouse needs a
 driver and nothing else. The decisions behind this design are in
-[docs/v4-plan.md](docs/v4-plan.md).
+[docs/v4-plan.md](docs/v4-plan.md); v5 moves the drivers to OpenMouse, see [docs/v5-plan.md](docs/v5-plan.md).
 
 ## Development
 

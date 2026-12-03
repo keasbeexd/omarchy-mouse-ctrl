@@ -1,0 +1,145 @@
+# Mouse CTRL v5: OpenMouse plan
+
+Status: draft from the 2026-12-03 planning session. Nothing here is built
+yet. v4's plan ([v4-plan.md](v4-plan.md)) stays as the record of how the
+current panel, wizard and safety model came about.
+
+## Goal
+
+Mouse CTRL works with any mouse that has a known protocol, not only the two
+we decoded ourselves. Plug a mouse in, set it up once in the panel, change
+its settings from the bar.
+
+## The change in one paragraph
+
+Decoding mice one family at a time does not scale: v4 covers two families.
+[OpenMouse](https://openmouse.app) maintains `@openmouse/protocol`
+(AGPL-3.0-or-later, repo `OpenMouse-Project/mouse-protocol`): about 118 HID
+drivers, a 764-mouse catalog, captures and protocol notes, with releases
+almost daily. It is written for browsers (WebHID). v5 runs those drivers
+on Linux over hidraw and keeps everything Mouse CTRL adds on top: the
+Omarchy panel and bar, the guided setup, confirm-then-write-test before any
+write, profiles, udev access, and write logging. Mouse CTRL moves to
+AGPL-3.0-or-later so it can ship their code.
+
+## Spike result (2026-12-03, read-only)
+
+`@openmouse/protocol` 0.66.0 on the owner's G-Wolves HSK Pro 4K (dongle
+`33e4:5807`):
+
+- The registry (`createSupportedClient`) picked the right one of the
+  dongle's three hidraw nodes by itself: usage page `0xffff`, one 64-byte
+  feature report, id 0. Same channel as `gwolves_hts`.
+- `GWolvesXviHidClient.readStatus()` returned battery, DPI, polling rate
+  (and the 4K dongle's rate list), lift-off, motion sync, angle snapping,
+  sleep, debounce, firmware and the button map. Every value matched
+  `mousectrl read`.
+- Missing compared with ours: the DPI stage table and per-stage LED colors
+  (status carries the current DPI only). OpenMouse lists this product as
+  recognition-grade, not verified on hardware.
+- Writers on that client: `setDpi`, `setPollingRate`, `setLiftOffDistance`,
+  `setSleepTimeout`, `setDebounceTime`, `setMotionSync`,
+  `setAngleSnapping`, `setButtonMapping`.
+- Needed shims: a WebHID-shaped device built from sysfs (`uevent` for
+  ids and name, `report_descriptor` parsed into collections), and
+  `globalThis.window = globalThis` (drivers call `window.setTimeout`).
+
+## Decisions
+
+| Topic | Decision | Why |
+|---|---|---|
+| Driver source | `@openmouse/protocol` first, then ratbagd, then the generic read-only view | Coverage comes from OpenMouse; ratbagd still covers mice OpenMouse does not |
+| Our own families | Kept only until OpenMouse matches them, then deleted | `gwolves_hts` and `pulsar_nordic` are verified on hardware and the HSK's stage table and colors are not in OpenMouse yet. We send our evidence upstream instead of maintaining a second copy |
+| Backend language | Python stays the server; Node runs the drivers in a child process with no device access | HID feature reports need `ioctl`, which Node cannot do without a native addon, and the marketplace treats a compiled addon as a binary it cannot inspect. Python is needed either way, so the tested v4 server, profiles, udev, lock and safeio code stay |
+| Device I/O | Only the Python server opens `/dev/hidraw*`; the Node host asks for every report over its pipe | One process owns descriptors, the device lock and the write log; the Node host cannot touch a file or device |
+| Shipping their code | Vendored: the package's built `.js` files only, at a pinned version, with its LICENSE and an `UPSTREAM` record (npm version, tarball SHA-256, upstream commit) | The marketplace reviews the exact commit; downloading or `npm install` at run time is a supply-chain blocker. 287 files, 4.4 MB, none over 200 KB: inside the scanner's limits (1,000 files, 8 MiB, 512 KiB per file) |
+| Updating it | `scripts/update-openmouse.sh <version>`: fetch the tarball, check its npm integrity hash, replace `vendor/`, rerun tests | One reviewed diff per update, no self-update |
+| Node | `/usr/bin/node`, which Omarchy's base packages include (`nodejs`) | No manual-setup label |
+| Write gate | Unchanged: confirm readings, then writes are unlocked per setting. Verified means our hardware evidence, or a product OpenMouse marks verified for that exact connection; everything else needs the write test | Most OpenMouse products are recognition-grade. The write test is what makes them safe to unlock |
+| Access | The udev rule lists the mice that have been set up (vendor:product, config interface), not a fixed family list | 700+ products cannot be listed ahead of time; v4.0.4 already writes per-product, per-interface rules |
+| License | AGPL-3.0-or-later for all of Mouse CTRL | Required to bundle their code, and the owner's preference |
+
+## Architecture
+
+```
+Panel.qml / Wizard.qml / Backend.qml       unchanged protocol (serve JSON lines)
+        │
+mousectrl/ (Python, stdlib only)
+  server.py, api.py, profiles.py, udev.py, lock.py, safeio.py, hidraw.py, fingerprint.py
+  registry.py           order: openmouse → families (transitional) → ratbag → generic
+  openmouse.py          Driver adapter: spawns the host, maps status ↔ capabilities,
+                        serves the host's hid requests on the open hidraw descriptor
+  families/             gwolves_hts, pulsar_nordic (removed in phase 6)
+  ratbag.py, generic.py unchanged
+host/ (Node, ESM, no dependencies)
+  host.mjs              loads vendor/, builds WebHID-shaped devices from the
+                        fingerprint the server sends, runs createSupportedClient,
+                        readStatus and set*; every report goes back over stdio
+vendor/openmouse-protocol/   pinned dist/*.js + LICENSE + UPSTREAM
+```
+
+Host process: `/usr/bin/node` with a cleared environment, run with Node's
+permission model so it can read only `host/` and `vendor/` (check which
+flags Node 26 offers for network and child processes before relying on
+them). Messages are size-capped JSON lines both ways.
+
+### Capability mapping
+
+The panel keeps drawing from capabilities; `openmouse.py` builds them from a
+client's `MouseStatus`, its `ui` hints and the `set*` methods it has.
+
+| MouseStatus | Capability | Writer |
+|---|---|---|
+| `batteryPercent`, `batteryState` | `battery` | none |
+| `dpiStages` (when present) | `dpiStages` | the driver's stage setter |
+| `dpi` with `ui.dpiStageEditor` or `getDpiOptions()` | `dpiStages` or a single-DPI kind | `setDpi` |
+| `pollingRateHz`, `supportedPollingRates` | `enum` | `setPollingRate` |
+| `liftOffDistance`, `supportedLiftOffDistances` | `enum` | `setLiftOffDistance` |
+| `motionSync`, `angleSnapping`, `rippleControl` | `toggle` (null hides it) | `setMotionSync`, `setAngleSnapping`, … |
+| `sleepTimeout`, `getSleepOptions()` | `duration` | `setSleepTimeout` |
+| `debounceMs` | `enum` | `setDebounceTime` |
+| `firmware`, `connectionType`, `connectionDetail` | `info` | none |
+| `buttonMappings`, `buttonOptions` | new kind `buttons` | `setButtonMapping` |
+| `lighting` | new kind `lighting` (later) | per driver |
+
+Fields with no mapping are shown nowhere and listed in **Copy report**, so
+gaps are visible. The `ui` hints decide what is hidden (`hideRippleControl`,
+`hideUnsupportedPollingRates`, …).
+
+## Phases
+
+0. **Relicense.** LICENSE, manifest `license`, README: AGPL-3.0-or-later.
+   Own PR, before any OpenMouse code lands.
+1. **Host, read-only.** Vendor 0.66.0, `host/host.mjs`, `openmouse.py` with
+   the mapping above, behind the families in the registry order so nothing
+   changes for set-up mice. Check on the HSK that every OpenMouse reading
+   matches `gwolves_hts`, and with the X2H through the 4K receiver.
+2. **Writes.** The write test and writes through `set*`, read back through
+   `readStatus`. Tested on both mice, then OpenMouse moves first in the
+   registry order.
+3. **Setup and access.** Detect labels each mouse by its OpenMouse driver
+   and verified state; the udev rule is built from set-up mice.
+4. **Panel.** `buttons` kind and renderer; single-DPI fallback for drivers
+   with no stage table; `lighting` if time allows.
+5. **Upstream.** PRs to `mouse-protocol` with our evidence: HSK Pro
+   (`0x5807`/`0x5808`) and X2H mini (report-8 family) verified on
+   hardware, the HSK's stage table and stage colors. Their CONTRIBUTING
+   asks for exact product id and connection path before `verified: true`.
+6. **Retire families.** When a released `@openmouse/protocol` covers
+   everything ours does for a mouse, delete our driver for it and its
+   evidence moves to their repo. `docs/contributing-a-family.md` points
+   contributors to OpenMouse.
+7. **Release 5.0.0.** Plugin security checklist (the Node host and the
+   vendored tree are new review surface), README with the new coverage
+   and a removal section, local marketplace baseline scan, `[Verify]`.
+
+## Open questions
+
+- How a driver reports that a product or connection is hardware-verified
+  in the package (the G-Wolves product table has `verified`; others may
+  not). Until known, treat every OpenMouse product as untested.
+- Drivers that use `navigator.hid` (requestDevice, connect events) need a
+  stub; list which ones before phase 1 ends.
+- Bluetooth mice: hidraw works, but report-id handling differs; untested.
+- Whether to keep a mouse on `gwolves_hts` after phase 6 if the owner's
+  stage colors still are not upstream.
