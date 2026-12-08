@@ -1,5 +1,8 @@
 # Mouse CTRL
 
+> [!IMPORTANT]
+> **Archived.** I've moved from Omarchy to NixOS, so Mouse CTRL is no longer maintained: no new releases, fixes (security fixes included) or support. The code stays here for anyone who wants to fork it.
+
 [![Support on Ko-fi](https://img.shields.io/badge/Support_on-Ko--fi-FF5E5B?logo=ko-fi&logoColor=white)](https://ko-fi.com/keasbeexd) [![Sponsor on GitHub](https://img.shields.io/badge/Sponsor_on-GitHub-EA4AAA?logo=githubsponsors&logoColor=white)](https://github.com/sponsors/keasbeexd)
 
 Battery, DPI stages, LED colors, polling rate and sensor settings for gaming
